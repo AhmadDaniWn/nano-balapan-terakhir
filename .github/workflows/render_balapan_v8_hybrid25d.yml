@@ -1,0 +1,691 @@
+name: nano-balapan-terakhir-v8-hybrid25d
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/render_balapan_v8_hybrid25d.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python deps (Pillow, NumPy)
+        run: pip install --quiet pillow numpy
+
+      - name: Install Blender 4.5 & deps
+        run: |
+          pip install --quiet "bpy==4.5.*" pillow numpy requests
+
+      - name: Download CC0 PBR textures & HDRIs (Poly Haven)
+        run: |
+          python3 - << 'EOF'
+          import os, requests
+          os.makedirs("/tmp/cc0", exist_ok=True)
+          headers = {"User-Agent": "nano-balapan-terakhir/1.0"}
+          def dl_file(url, dest):
+              r = requests.get(url, headers=headers, timeout=60); r.raise_for_status()
+              with open(dest, "wb") as f: f.write(r.content)
+          def dl_tex(slug, out_prefix, res="2k"):
+              data = requests.get(f"https://api.polyhaven.com/files/{slug}", headers=headers, timeout=30).json()
+              for key, tag in (("Diffuse", "diff"), ("Rough", "rough"), ("nor_gl", "nor")):
+                  if key in data and res in data[key]:
+                      fmt = "jpg" if "jpg" in data[key][res] else "png"
+                      if fmt in data[key][res]:
+                          dl_file(data[key][res][fmt]["url"], f"/tmp/cc0/{out_prefix}_{tag}.{fmt}")
+          def dl_hdr(slug, dest, res="2k"):
+              data = requests.get(f"https://api.polyhaven.com/files/{slug}", headers=headers, timeout=30).json()
+              dl_file(data["hdri"][res]["hdr"]["url"], dest)
+          for fn in (
+              lambda: dl_tex("asphalt_02", "asphalt", "2k"),
+              lambda: dl_tex("concrete_pavement", "pave", "2k"),
+              lambda: dl_hdr("modern_evening_street", "/tmp/cc0/evening.hdr", "2k"),
+              lambda: dl_hdr("spruit_sunrise", "/tmp/cc0/sunrise.hdr", "2k"),
+          ):
+              try: fn()
+              except Exception as e: print("dl warn:", e)
+          EOF
+
+      - name: Generate 2D Hybrid Cutout Character Sprites (Si Ronyoo style)
+        run: |
+          cat << 'EOF' > generate_sprites.py
+          import os
+          from PIL import Image, ImageDraw
+
+          os.makedirs("sprites", exist_ok=True)
+          INK = (11, 11, 13, 255)
+          WHITE = (255, 255, 255, 255)
+          BLUSH = (244, 150, 150, 120)
+
+          def draw_gloss(d, bbox, width=10):
+              x0, y0, x1, y1 = bbox
+              d.arc([x0, y0, x1, y1], start=200, end=315, fill=(255,255,255,215), width=width)
+
+          def make_stand(name, skin, hair_col, hair_style, jacket, accent, pants, shoe, expr="calm", cap=None, mustache=False, badge=False):
+              W, H = 900, 1500
+              img = Image.new("RGBA", (W, H), (0,0,0,0))
+              d = ImageDraw.Draw(img, "RGBA")
+              cx = W // 2
+
+              d.line([(cx-55, 920), (cx-72, 1350)], fill=INK, width=28)
+              d.line([(cx+55, 920), (cx+72, 1350)], fill=INK, width=28)
+              d.rounded_rectangle([cx-105, 860, cx-12, 965], radius=28, fill=pants, outline=INK, width=14)
+              d.rounded_rectangle([cx+12, 860, cx+105, 965], radius=28, fill=pants, outline=INK, width=14)
+              d.rounded_rectangle([cx-135, 1330, cx-22, 1410], radius=34, fill=shoe, outline=INK, width=14)
+              d.rounded_rectangle([cx+22, 1330, cx+135, 1410], radius=34, fill=shoe, outline=INK, width=14)
+              d.line([(cx-118, 1390), (cx-40, 1390)], fill=WHITE, width=10)
+              d.line([(cx+40, 1390), (cx+118, 1390)], fill=WHITE, width=10)
+
+              d.line([(cx-135, 625), (cx-215, 820), (cx-185, 940)], fill=INK, width=26, joint="curve")
+              d.line([(cx+135, 625), (cx+215, 820), (cx+185, 940)], fill=INK, width=26, joint="curve")
+              d.ellipse([cx-215, 915, cx-155, 975], fill=skin, outline=INK, width=12)
+              d.ellipse([cx+155, 915, cx+215, 975], fill=skin, outline=INK, width=12)
+
+              d.rounded_rectangle([cx-145, 560, cx+145, 905], radius=68, fill=jacket, outline=INK, width=18)
+              d.line([(cx, 575), (cx, 895)], fill=INK, width=12)
+              if accent:
+                  d.rounded_rectangle([cx-118, 610, cx-48, 660], radius=12, fill=accent, outline=INK, width=8)
+                  d.rounded_rectangle([cx+48, 610, cx+118, 660], radius=12, fill=accent, outline=INK, width=8)
+              if badge:
+                  d.rectangle([cx-138, 845, cx+138, 892], fill=(22,22,26,255), outline=INK, width=10)
+                  d.rounded_rectangle([cx-30, 840, cx+30, 897], radius=8, fill=(235,190,65,255), outline=INK, width=8)
+                  d.ellipse([cx+48, 680, cx+98, 730], fill=(240,198,68,255), outline=INK, width=7)
+                  d.rounded_rectangle([cx-125, 558, cx-60, 588], radius=8, fill=(190,150,55,255), outline=INK, width=6)
+                  d.rounded_rectangle([cx+60, 558, cx+125, 588], radius=8, fill=(190,150,55,255), outline=INK, width=6)
+              else:
+                  d.line([(cx-28, 578), (cx-36, 705)], fill=WHITE, width=10)
+                  d.line([(cx+28, 578), (cx+36, 705)], fill=WHITE, width=10)
+
+              hx0, hy0, hx1, hy1 = cx-175, 195, cx+175, 580
+              d.rounded_rectangle([hx0, hy0, hx1, hy1], radius=155, fill=skin, outline=INK, width=20)
+              d.ellipse([hx0-28, 365, hx0+22, 435], fill=skin, outline=INK, width=14)
+              d.ellipse([hx1-22, 365, hx1+28, 435], fill=skin, outline=INK, width=14)
+              d.ellipse([cx-132, 432, cx-72, 472], fill=BLUSH)
+              d.ellipse([cx+72, 432, cx+132, 472], fill=BLUSH)
+
+              if cap == "police":
+                  d.pieslice([cx-198, 125, cx+198, 415], start=178, end=362, fill=(65,58,42,255), outline=INK, width=18)
+                  d.rounded_rectangle([cx-205, 250, cx+205, 318], radius=24, fill=(32,32,36,255), outline=INK, width=14)
+                  d.ellipse([cx-28, 178, cx+28, 232], fill=(242,198,64,255), outline=INK, width=8)
+                  draw_gloss(d, [cx-150, 155, cx+150, 340], width=12)
+              elif hair_style == "wave":
+                  d.pieslice([cx-196, 130, cx+196, 420], start=170, end=370, fill=hair_col, outline=INK, width=18)
+                  d.ellipse([cx-175, 145, cx-10, 300], fill=hair_col, outline=INK, width=14)
+                  d.ellipse([cx-55, 122, cx+125, 285], fill=hair_col, outline=INK, width=14)
+                  d.ellipse([cx+45, 158, cx+192, 302], fill=hair_col, outline=INK, width=14)
+                  draw_gloss(d, [cx-135, 160, cx+135, 325], width=14)
+              elif hair_style == "spiky":
+                  pts = [(cx-185,320),(cx-205,215),(cx-125,245),(cx-100,130),(cx-20,210),(cx+25,112),(cx+85,205),(cx+165,138),(cx+192,235),(cx+210,315),(cx+135,280),(cx,260),(cx-135,285)]
+                  d.polygon(pts, fill=hair_col, outline=INK)
+                  d.line(pts+[pts[0]], fill=INK, width=16, joint="curve")
+                  draw_gloss(d, [cx-115, 165, cx+115, 305], width=12)
+              elif hair_style == "parted":
+                  d.pieslice([cx-192, 142, cx+192, 410], start=175, end=365, fill=hair_col, outline=INK, width=18)
+                  d.polygon([(cx-182,300),(cx-55,215),(cx+180,295),(cx+180,210),(cx-182,210)], fill=hair_col)
+                  d.line([(cx-182,300),(cx-55,215),(cx+180,295)], fill=INK, width=14)
+                  draw_gloss(d, [cx-130, 168, cx+130, 315], width=12)
+
+              if expr == "calm":
+                  d.line([(cx-105,342),(cx-42,350)], fill=INK, width=14)
+                  d.line([(cx+42,350),(cx+105,342)], fill=INK, width=14)
+                  d.ellipse([cx-88,365,cx-48,430], fill=INK)
+                  d.ellipse([cx+48,365,cx+88,430], fill=INK)
+                  d.ellipse([cx-78,376,cx-64,394], fill=WHITE)
+                  d.ellipse([cx+58,376,cx+72,394], fill=WHITE)
+                  d.arc([cx-52,448,cx+52,505], start=15, end=155, fill=INK, width=12)
+              elif expr == "cocky":
+                  d.line([(cx-108,358),(cx-42,332)], fill=INK, width=16)
+                  d.line([(cx+42,338),(cx+108,358)], fill=INK, width=16)
+                  d.ellipse([cx-92,366,cx-46,432], fill=WHITE, outline=INK, width=10)
+                  d.ellipse([cx+46,366,cx+92,432], fill=WHITE, outline=INK, width=10)
+                  d.ellipse([cx-76,382,cx-52,422], fill=INK)
+                  d.ellipse([cx+52,382,cx+76,422], fill=INK)
+                  d.pieslice([cx-58,448,cx+58,522], start=0, end=180, fill=WHITE, outline=INK, width=12)
+              elif expr == "stern":
+                  d.line([(cx-108,336),(cx-36,358)], fill=INK, width=18)
+                  d.line([(cx+36,358),(cx+108,336)], fill=INK, width=18)
+                  d.ellipse([cx-86,368,cx-46,422], fill=INK)
+                  d.ellipse([cx+46,368,cx+86,422], fill=INK)
+                  d.ellipse([cx-76,378,cx-64,392], fill=WHITE)
+                  d.ellipse([cx+56,378,cx+68,392], fill=WHITE)
+                  d.line([(cx-42,492),(cx+42,486)], fill=INK, width=14)
+              elif expr == "friendly":
+                  d.arc([cx-106,326,cx-40,368], start=190, end=350, fill=INK, width=12)
+                  d.arc([cx+40,326,cx+106,368], start=190, end=350, fill=INK, width=12)
+                  d.ellipse([cx-84,368,cx-48,422], fill=INK)
+                  d.ellipse([cx+48,368,cx+84,422], fill=INK)
+                  d.ellipse([cx-74,378,cx-62,394], fill=WHITE)
+                  d.ellipse([cx+58,378,cx+70,394], fill=WHITE)
+                  d.arc([cx-48,442,cx+48,505], start=15, end=165, fill=INK, width=12)
+
+              if mustache:
+                  d.polygon([(cx-68,468),(cx-12,448),(cx+12,448),(cx+68,468),(cx+42,482),(cx,468),(cx-42,482)], fill=(25,22,20,255), outline=INK)
+
+              img.save(f"sprites/{name}.png")
+
+          def make_rider(name, helmet_col, accent_col, jacket_col, stripe_col, visor_col=(24,26,34,255)):
+              W, H = 900, 1000
+              img = Image.new("RGBA", (W, H), (0,0,0,0))
+              d = ImageDraw.Draw(img, "RGBA")
+              cx = W // 2
+
+              d.polygon([(cx-140,680),(cx-40,420),(cx+155,465),(cx+45,730)], fill=jacket_col, outline=INK)
+              d.line([(cx-140,680),(cx-40,420),(cx+155,465),(cx+45,730),(cx-140,680)], fill=INK, width=18, joint="curve")
+              d.line([(cx-55,515),(cx+95,555)], fill=stripe_col, width=22)
+
+              d.line([(cx+50,505),(cx+210,590),(cx+305,575)], fill=INK, width=28, joint="curve")
+              d.ellipse([cx+275,542,cx+338,605], fill=(35,35,40,255), outline=INK, width=12)
+
+              d.line([(cx-75,705),(cx+95,775),(cx+65,915)], fill=INK, width=30, joint="curve")
+              d.rounded_rectangle([cx+18,895,cx+138,965], radius=28, fill=stripe_col, outline=INK, width=12)
+
+              d.ellipse([cx-175,115,cx+205,475], fill=helmet_col, outline=INK, width=20)
+              d.arc([cx-165,130,cx+195,460], start=200, end=330, fill=accent_col, width=32)
+              d.rounded_rectangle([cx+28,225,cx+198,358], radius=44, fill=(244,210,180,255), outline=INK, width=14)
+              d.ellipse([cx+96,262,cx+132,322], fill=INK)
+              d.ellipse([cx+106,272,cx+118,288], fill=WHITE)
+              d.line([(cx+72,248),(cx+152,265)], fill=INK, width=14)
+              d.pieslice([cx+28,215,cx+202,340], start=185, end=355, fill=(visor_col[0],visor_col[1],visor_col[2],105))
+              draw_gloss(d, [cx-135,148,cx+155,375], width=18)
+
+              img.save(f"sprites/{name}.png")
+
+          make_stand("nano_stand", (242,210,182,255), (28,26,30,255), "wave", (34,36,42,255), (225,180,55,255), (56,74,104,255), (28,28,32,255), expr="calm")
+          make_stand("rizky_stand", (245,216,192,255), (55,32,22,255), "spiky", (210,42,42,255), (245,245,245,255), (38,40,48,255), (195,38,38,255), expr="cocky")
+          make_stand("bima_stand", (229,186,150,255), (40,34,30,255), "parted", (148,154,162,255), (235,235,235,255), (48,54,64,255), (120,124,132,255), expr="friendly")
+          make_stand("arif_stand", (220,169,130,255), (30,28,26,255), "parted", (132,110,76,255), None, (86,72,48,255), (24,24,26,255), expr="stern", cap="police", mustache=True, badge=True)
+
+          make_rider("nano_ride", (28,30,36,255), (238,192,52,255), (34,36,42,255), (238,192,52,255))
+          make_rider("rizky_ride", (215,40,40,255), (248,248,248,255), (210,42,42,255), (248,248,248,255))
+          print("Sprites generated:", sorted(os.listdir("sprites")))
+          EOF
+          python3 generate_sprites.py
+
+      - name: Render v8 2.5D Hybrid (Si Ronyoo style + Vario Racing + Lumajang)
+        run: |
+          cat << 'EOF' > render_v8.py
+          import bpy, math, os
+          from mathutils import Vector
+
+          def clear_scene():
+              bpy.ops.wm.read_factory_settings(use_empty=True)
+
+          def make_mat(name, color=(0.5,0.5,0.5,1), rough=0.45, metal=0.0, coat=0.0, coat_rough=0.05, emit=None, emit_str=0.0):
+              m = bpy.data.materials.new(name)
+              m.use_nodes = True
+              nt = m.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = color
+              bsdf.inputs["Roughness"].default_value = rough
+              bsdf.inputs["Metallic"].default_value = metal
+              if "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = coat
+                  bsdf.inputs["Coat Roughness"].default_value = coat_rough
+              if emit is not None and emit_str > 0:
+                  bsdf.inputs["Emission Color"].default_value = emit
+                  bsdf.inputs["Emission Strength"].default_value = emit_str
+              return m
+
+          def make_road_mat():
+              m = bpy.data.materials.new("AsphaltRoad")
+              m.use_nodes = True
+              nt = m.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = (0.09, 0.095, 0.11, 1)
+              bsdf.inputs["Roughness"].default_value = 0.28
+              if "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = 0.25
+                  bsdf.inputs["Coat Roughness"].default_value = 0.22
+              tex_c = nt.nodes.new("ShaderNodeTexCoord")
+              mapping = nt.nodes.new("ShaderNodeMapping")
+              mapping.inputs["Scale"].default_value = (6.0, 22.0, 1.0)
+              nt.links.new(tex_c.outputs["UV"], mapping.inputs["Vector"])
+              for p in ("assets/pbr/asphalt_diff.jpg", "pbr/asphalt_02_diff_2k.jpg"):
+                  if os.path.exists(p):
+                      t = nt.nodes.new("ShaderNodeTexImage")
+                      t.image = bpy.data.images.load(os.path.abspath(p))
+                      nt.links.new(mapping.outputs["Vector"], t.inputs["Vector"])
+                      hsv = nt.nodes.new("ShaderNodeHueSaturation")
+                      hsv.inputs["Value"].default_value = 0.62
+                      nt.links.new(t.outputs["Color"], hsv.inputs["Color"])
+                      nt.links.new(hsv.outputs["Color"], bsdf.inputs["Base Color"])
+                      break
+              for p in ("assets/pbr/asphalt_rough.jpg", "pbr/asphalt_02_rough_2k.jpg"):
+                  if os.path.exists(p):
+                      tr = nt.nodes.new("ShaderNodeTexImage")
+                      tr.image = bpy.data.images.load(os.path.abspath(p))
+                      tr.image.colorspace_settings.name = "Non-Color"
+                      nt.links.new(mapping.outputs["Vector"], tr.inputs["Vector"])
+                      mr = nt.nodes.new("ShaderNodeMapRange")
+                      mr.inputs["To Min"].default_value = 0.18
+                      mr.inputs["To Max"].default_value = 0.56
+                      nt.links.new(tr.outputs["Color"], mr.inputs["Value"])
+                      nt.links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
+                      break
+              return m
+
+          def make_sprite_plane(name, path, loc, height=1.72, yaw_deg=0.0):
+              img = bpy.data.images.load(os.path.abspath(path))
+              aspect = img.size[0] / max(1, img.size[1])
+              w = height * aspect
+              bpy.ops.mesh.primitive_plane_add(size=1.0, location=(loc[0], loc[1], loc[2] + height * 0.5))
+              obj = bpy.context.active_object
+              obj.name = name
+              obj.scale = (w, height, 1.0)
+              obj.rotation_euler = (math.radians(90), 0.0, math.radians(yaw_deg))
+              m = bpy.data.materials.new(f"Mat_{name}")
+              m.use_nodes = True
+              nt = m.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              bsdf.inputs["Roughness"].default_value = 0.55
+              bsdf.inputs["Specular IOR Level"].default_value = 0.15
+              tex = nt.nodes.new("ShaderNodeTexImage")
+              tex.image = img
+              tex.extension = "CLIP"
+              nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+              nt.links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+              nt.links.new(tex.outputs["Color"], bsdf.inputs["Emission Color"])
+              bsdf.inputs["Emission Strength"].default_value = 0.22
+              obj.data.materials.append(m)
+              return obj
+
+          def build_vario(name, loc, yaw_deg, body_col, accent_col, shock_col):
+              root = bpy.data.objects.new(name, None)
+              bpy.context.collection.objects.link(root)
+              root.location = loc
+              root.rotation_euler = (0, 0, math.radians(yaw_deg))
+
+              m_body = make_mat(f"{name}_body", body_col, rough=0.14, metal=0.15, coat=1.0, coat_rough=0.04)
+              m_acc = make_mat(f"{name}_acc", accent_col, rough=0.18, metal=0.35, coat=0.9, coat_rough=0.06)
+              m_dark = make_mat(f"{name}_dark", (0.04,0.04,0.05,1), rough=0.45, metal=0.2)
+              m_tire = make_mat(f"{name}_tire", (0.03,0.03,0.035,1), rough=0.72)
+              m_chrome = make_mat(f"{name}_chrome", (0.86,0.88,0.92,1), rough=0.12, metal=1.0)
+              m_shock = make_mat(f"{name}_shock", shock_col, rough=0.16, metal=0.88, coat=0.8)
+              m_led = make_mat(f"{name}_led", (1,1,1,1), rough=0.05, emit=(0.88,0.95,1.0,1), emit_str=6.5)
+              m_tail = make_mat(f"{name}_tail", (1,0.08,0.08,1), rough=0.05, emit=(1.0,0.12,0.1,1), emit_str=5.5)
+
+              def part(prim, ploc, scale, rot=(0,0,0), mat=m_body, bevel=0.0):
+                  if prim == "cube":
+                      bpy.ops.mesh.primitive_cube_add(size=1.0, location=ploc, rotation=rot)
+                  elif prim == "cyl":
+                      bpy.ops.mesh.primitive_cylinder_add(vertices=28, radius=0.5, depth=1.0, location=ploc, rotation=rot)
+                  elif prim == "torus":
+                      bpy.ops.mesh.primitive_torus_add(major_segments=32, minor_segments=14, major_radius=0.23, minor_radius=0.065, location=ploc, rotation=rot)
+                  o = bpy.context.active_object
+                  o.scale = scale
+                  if bevel > 0:
+                      bm = o.modifiers.new("Bevel", "BEVEL")
+                      bm.width = bevel
+                      bm.segments = 3
+                  bpy.ops.object.shade_smooth()
+                  o.data.materials.append(mat)
+                  o.parent = root
+                  return o
+
+              for wx in (0.64, -0.62):
+                  part("torus", (wx, 0, 0.29), (1, 1, 1), rot=(math.radians(90),0,0), mat=m_tire)
+                  part("cyl", (wx, 0, 0.29), (0.34, 0.34, 0.08), rot=(math.radians(90),0,0), mat=m_acc)
+                  part("cyl", (wx, 0.06, 0.29), (0.20, 0.20, 0.025), rot=(math.radians(90),0,0), mat=m_chrome)
+
+              part("cube", (0.04, 0, 0.34), (0.66, 0.38, 0.09), mat=m_dark, bevel=0.03)
+              part("cube", (0.46, 0, 0.62), (0.36, 0.40, 0.48), rot=(0, math.radians(-26), 0), mat=m_body, bevel=0.06)
+              part("cube", (0.58, 0, 0.50), (0.24, 0.34, 0.26), rot=(0, math.radians(-18), 0), mat=m_acc, bevel=0.04)
+              part("cube", (0.64, 0, 0.54), (0.34, 0.16, 0.08), rot=(0, math.radians(12), 0), mat=m_body, bevel=0.03)
+              for sy in (-0.11, 0.11):
+                  part("cube", (0.63, sy, 0.64), (0.08, 0.12, 0.045), rot=(math.radians(12 if sy>0 else -12), math.radians(-20), math.radians(-14 if sy>0 else 14)), mat=m_led, bevel=0.01)
+              part("cube", (0.36, 0, 0.94), (0.22, 0.34, 0.14), rot=(0, math.radians(-14), 0), mat=m_body, bevel=0.04)
+              part("cube", (0.43, 0, 1.03), (0.14, 0.24, 0.12), rot=(0, math.radians(-30), 0), mat=m_dark, bevel=0.02)
+              part("cyl", (0.33, 0, 0.93), (0.055, 0.055, 0.68), rot=(math.radians(90),0,0), mat=m_dark)
+              for sy in (-0.10, 0.10):
+                  part("cyl", (0.53, sy, 0.49), (0.048, 0.048, 0.46), rot=(0, math.radians(22), 0), mat=m_shock)
+              part("cube", (-0.42, 0, 0.68), (0.86, 0.34, 0.20), rot=(0, math.radians(12), 0), mat=m_body, bevel=0.05)
+              part("cube", (-0.28, 0, 0.78), (0.64, 0.26, 0.11), rot=(0, math.radians(6), 0), mat=m_dark, bevel=0.04)
+              part("cube", (-0.82, 0, 0.73), (0.08, 0.18, 0.06), mat=m_tail, bevel=0.01)
+              part("cube", (-0.42, 0.19, 0.33), (0.50, 0.10, 0.17), mat=m_dark, bevel=0.03)
+              part("cyl", (-0.48, -0.22, 0.36), (0.11, 0.11, 0.62), rot=(0, math.radians(74), 0), mat=m_chrome)
+              part("cyl", (-0.48, 0.16, 0.50), (0.065, 0.065, 0.32), rot=(0, math.radians(-18), 0), mat=m_shock)
+              part("cyl", (-0.54, 0.21, 0.58), (0.05, 0.05, 0.12), rot=(0, math.radians(-18), 0), mat=m_acc)
+              return root
+
+          def build_police_suv(loc=(0, 0, 0), yaw_deg=0.0):
+              root = bpy.data.objects.new("PoliceSUV", None)
+              bpy.context.collection.objects.link(root)
+              root.location = loc
+              root.rotation_euler = (0, 0, math.radians(yaw_deg))
+              m_white = make_mat("PolWhite", (0.90,0.92,0.95,1), rough=0.18, coat=1.0, coat_rough=0.06)
+              m_blue = make_mat("PolBlue", (0.08,0.22,0.62,1), rough=0.22, coat=0.8)
+              m_glass = make_mat("PolGlass", (0.03,0.04,0.06,1), rough=0.06, metal=0.2, coat=1.0)
+              m_tire = make_mat("PolTire", (0.03,0.03,0.035,1), rough=0.72)
+              m_rim = make_mat("PolRim", (0.72,0.75,0.80,1), rough=0.2, metal=0.9)
+              m_red = make_mat("SirRed", (1,0.05,0.05,1), emit=(1,0.08,0.08,1), emit_str=12.0)
+              m_blu = make_mat("SirBlu", (0.08,0.35,1,1), emit=(0.1,0.45,1,1), emit_str=12.0)
+              m_head = make_mat("PolHead", (1,0.96,0.88,1), emit=(1,0.96,0.85,1), emit_str=9.0)
+              m_tail = make_mat("PolTail", (1,0.08,0.06,1), emit=(1,0.08,0.06,1), emit_str=6.0)
+
+              def p(prim, ploc, scale, rot=(0,0,0), mat=m_white, bevel=0.08):
+                  if prim == "cube":
+                      bpy.ops.mesh.primitive_cube_add(size=1.0, location=ploc, rotation=rot)
+                  else:
+                      bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.5, depth=1.0, location=ploc, rotation=rot)
+                  o = bpy.context.active_object
+                  o.scale = scale
+                  if bevel > 0 and prim == "cube":
+                      bm = o.modifiers.new("Bevel", "BEVEL")
+                      bm.width = bevel
+                      bm.segments = 4
+                  bpy.ops.object.shade_smooth()
+                  o.data.materials.append(mat)
+                  o.parent = root
+                  return o
+
+              p("cube", (0, 0, 0.78), (4.2, 1.84, 0.76), mat=m_white, bevel=0.14)
+              p("cube", (-0.32, 0, 1.42), (2.75, 1.66, 0.68), mat=m_white, bevel=0.16)
+              p("cube", (-0.32, 0, 1.42), (2.52, 1.70, 0.44), mat=m_glass, bevel=0.06)
+              p("cube", (0, 0, 0.76), (4.24, 1.86, 0.14), mat=m_blue, bevel=0.02)
+              p("cube", (-0.05, -0.30, 1.82), (0.34, 0.46, 0.12), mat=m_red, bevel=0.03)
+              p("cube", (-0.05, 0.30, 1.82), (0.34, 0.46, 0.12), mat=m_blu, bevel=0.03)
+              for sy in (-0.64, 0.64):
+                  p("cube", (2.08, sy, 0.80), (0.12, 0.34, 0.16), mat=m_head, bevel=0.03)
+                  p("cube", (-2.08, sy, 0.84), (0.10, 0.32, 0.18), mat=m_tail, bevel=0.03)
+              for wx in (-1.28, 1.28):
+                  for wy in (-0.88, 0.88):
+                      p("cyl", (wx, wy, 0.38), (0.76, 0.76, 0.28), rot=(math.radians(90),0,0), mat=m_tire, bevel=0)
+                      p("cyl", (wx, wy*1.02, 0.38), (0.44, 0.44, 0.29), rot=(math.radians(90),0,0), mat=m_rim, bevel=0)
+              return root
+
+          def build_world(is_sunrise=False):
+              m_road = make_road_mat()
+              bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, 30, 0))
+              road = bpy.context.active_object
+              road.scale = (11.0, 160.0, 1.0)
+              road.data.materials.append(m_road)
+
+              m_dash = make_mat("Dash", (0.95,0.78,0.16,1), rough=0.4)
+              for y in range(-20, 96, 5):
+                  bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, y, 0.012))
+                  d = bpy.context.active_object
+                  d.scale = (0.18, 2.2, 1.0)
+                  d.data.materials.append(m_dash)
+
+              m_walk = make_mat("Sidewalk", (0.34,0.34,0.36,1), rough=0.72)
+              for sx in (-6.8, 6.8):
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(sx, 30, 0.10))
+                  sw = bpy.context.active_object
+                  sw.scale = (2.8, 160.0, 0.20)
+                  sw.data.materials.append(m_walk)
+
+              arch_cols = [(0.95,0.38,0.18,1), (0.95,0.82,0.22,1), (0.22,0.86,0.52,1), (0.26,0.68,0.98,1), (0.68,0.32,0.96,1)]
+              for i, y in enumerate((8, 24, 40, 56, 72)):
+                  col = arch_cols[i % len(arch_cols)]
+                  m_arch = make_mat(f"Arch_{i}", col, rough=0.35, emit=None if is_sunrise else col, emit_str=0.0 if is_sunrise else 4.2)
+                  bpy.ops.mesh.primitive_torus_add(major_segments=48, minor_segments=12, major_radius=6.6, minor_radius=0.14, location=(0, y, 0.0), rotation=(math.radians(90), 0, 0))
+                  ar = bpy.context.active_object
+                  ar.data.materials.append(m_arch)
+
+              ruko_cols = [(0.55,0.48,0.44,1),(0.42,0.50,0.58,1),(0.60,0.54,0.42,1),(0.48,0.44,0.52,1)]
+              m_win_warm = make_mat("WinWarm", (1,0.82,0.52,1), emit=(1,0.78,0.42,1), emit_str=0.4 if is_sunrise else 3.2)
+              for side in (-1, 1):
+                  for idx, y in enumerate((4, 16, 28, 40, 52)):
+                      bpy.ops.mesh.primitive_cube_add(size=1.0, location=(side*10.2, y, 3.6))
+                      b = bpy.context.active_object
+                      b.scale = (4.8, 10.6, 7.2)
+                      b.data.materials.append(make_mat(f"Ruko_{side}_{idx}", ruko_cols[(idx + (1 if side>0 else 0))%4], rough=0.78))
+                      bpy.ops.mesh.primitive_cube_add(size=1.0, location=(side*7.7, y, 2.55))
+                      sg = bpy.context.active_object
+                      sg.scale = (0.18, 7.6, 0.9)
+                      sg.data.materials.append(m_win_warm)
+
+              m_pole = make_mat("Pole", (0.20,0.21,0.24,1), rough=0.45, metal=0.7)
+              m_lamp = make_mat("Lamp", (1,0.92,0.72,1), emit=(1,0.86,0.58,1), emit_str=0.0 if is_sunrise else 8.0)
+              for side in (-1, 1):
+                  for y in (2, 18, 34, 50):
+                      bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.07, depth=5.8, location=(side*5.5, y, 2.9))
+                      bpy.context.active_object.data.materials.append(m_pole)
+                      bpy.ops.mesh.primitive_cube_add(size=1.0, location=(side*4.8, y, 5.75))
+                      lm = bpy.context.active_object
+                      lm.scale = (0.65, 0.28, 0.12)
+                      lm.data.materials.append(m_lamp)
+
+              bpy.ops.mesh.primitive_cone_add(vertices=64, radius1=52.0, radius2=3.5, depth=46.0, location=(0, 128, 22.0))
+              sem = bpy.context.active_object
+              sub = sem.modifiers.new("Subsurf", "SUBSURF")
+              sub.levels = 2
+              sub.render_levels = 2
+              bpy.ops.object.shade_smooth()
+              sem.data.materials.append(make_mat("Semeru", (0.36,0.34,0.36,1) if is_sunrise else (0.11,0.13,0.18,1), rough=0.92))
+
+              world = bpy.data.worlds.new("World")
+              bpy.context.scene.world = world
+              world.use_nodes = True
+              wn = world.node_tree
+              bg = wn.nodes.get("Background")
+              hdri_candidates = ("assets/hdri/sunrise.hdr", "hdri/spruit_sunrise_2k.hdr") if is_sunrise else ("assets/hdri/evening.hdr", "hdri/modern_evening_street_2k.hdr")
+              loaded = False
+              for hp in hdri_candidates:
+                  if os.path.exists(hp):
+                      env = wn.nodes.new("ShaderNodeTexEnvironment")
+                      env.image = bpy.data.images.load(os.path.abspath(hp))
+                      wn.links.new(env.outputs["Color"], bg.inputs["Color"])
+                      bg.inputs["Strength"].default_value = 0.85 if is_sunrise else 0.52
+                      loaded = True
+                      break
+              if not loaded:
+                  bg.inputs["Color"].default_value = (0.45,0.58,0.78,1) if is_sunrise else (0.04,0.06,0.12,1)
+                  bg.inputs["Strength"].default_value = 0.9
+
+              bpy.ops.object.light_add(type="SUN", location=(12, -10, 20), rotation=(math.radians(58 if is_sunrise else 48), 0, math.radians(32)))
+              sun = bpy.context.active_object
+              sun.data.energy = 3.6 if is_sunrise else 1.4
+              sun.data.color = (1.0, 0.86, 0.68) if is_sunrise else (0.72, 0.84, 1.0)
+
+              if not is_sunrise:
+                  bpy.ops.object.light_add(type="AREA", location=(0, -3, 6.2), rotation=(math.radians(55), 0, 0))
+                  ar = bpy.context.active_object
+                  ar.data.energy = 260
+                  ar.data.size = 6.0
+                  ar.data.color = (1.0, 0.90, 0.78)
+
+          def setup_render(scene, w=720, h=1280, samples=28, motion_blur=False, dof_dist=None, fstop=2.8):
+              scene.render.engine = "CYCLES"
+              scene.cycles.device = "CPU"
+              scene.cycles.samples = samples
+              scene.cycles.use_denoising = True
+              scene.render.resolution_x = w
+              scene.render.resolution_y = h
+              scene.render.resolution_percentage = 100
+              scene.view_settings.view_transform = "AgX"
+              try:
+                  scene.view_settings.look = "AgX - Medium High Contrast"
+              except Exception:
+                  pass
+              scene.render.use_motion_blur = motion_blur
+              scene.render.motion_blur_shutter = 0.65
+              cam = scene.camera
+              if dof_dist is not None:
+                  cam.data.dof.use_dof = True
+                  cam.data.dof.focus_distance = dof_dist
+                  cam.data.dof.aperture_fstop = fstop
+              else:
+                  cam.data.dof.use_dof = False
+
+          def place_cam(loc, target, lens=35):
+              bpy.ops.object.camera_add(location=loc)
+              cam = bpy.context.active_object
+              cam.data.lens = lens
+              direction = Vector(target) - Vector(loc)
+              cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+              bpy.context.scene.camera = cam
+              return cam
+
+          NANO_BLK = (0.04, 0.042, 0.05, 1)
+          GOLD = (0.92, 0.72, 0.16, 1)
+          RIZKY_RED = (0.76, 0.08, 0.08, 1)
+          WHITE_ACC = (0.92, 0.92, 0.95, 1)
+
+          scenes = [
+              ("s01_malam_yang_salah", False),
+              ("s02_tantangan", False),
+              ("s03_balapan_dimulai", False),
+              ("s04_sirene_polisi", False),
+              ("s05_pengejaran", False),
+              ("s06_akhir_balapan", False),
+              ("s07_pesan_terakhir", True),
+          ]
+
+          for sname, is_sun in scenes:
+              clear_scene()
+              build_world(is_sunrise=is_sun)
+
+              if sname == "s01_malam_yang_salah":
+                  build_vario("NanoVario", (-2.0, 6.0, 0), 82, NANO_BLK, GOLD, GOLD)
+                  build_vario("RizkyVario", (2.0, 6.4, 0), 98, RIZKY_RED, WHITE_ACC, RIZKY_RED)
+                  make_sprite_plane("Nano", "sprites/nano_stand.png", (-1.15, 5.4, 0), height=1.78, yaw_deg=0)
+                  make_sprite_plane("Rizky", "sprites/rizky_stand.png", (1.15, 5.6, 0), height=1.80, yaw_deg=0)
+                  place_cam((0.0, -3.5, 2.35), (0.0, 12.0, 1.85), lens=32)
+                  setup_render(bpy.context.scene, samples=26, dof_dist=9.5, fstop=4.0)
+
+              elif sname == "s02_tantangan":
+                  build_vario("NanoVario", (-2.35, 6.4, 0), 68, NANO_BLK, GOLD, GOLD)
+                  build_vario("RizkyVario", (2.35, 6.4, 0), 112, RIZKY_RED, WHITE_ACC, RIZKY_RED)
+                  make_sprite_plane("Nano", "sprites/nano_stand.png", (-0.88, 5.2, 0), height=1.82, yaw_deg=0)
+                  make_sprite_plane("Rizky", "sprites/rizky_stand.png", (0.88, 5.2, 0), height=1.82, yaw_deg=0)
+                  place_cam((0.0, 0.3, 1.38), (0.0, 5.2, 1.12), lens=40)
+                  setup_render(bpy.context.scene, samples=28, dof_dist=4.9, fstop=2.8)
+
+              elif sname == "s03_balapan_dimulai":
+                  build_vario("NanoVario", (-0.85, 8.0, 0), 8, NANO_BLK, GOLD, GOLD)
+                  make_sprite_plane("NanoRide", "sprites/nano_ride.png", (-0.98, 8.0, 0.44), height=1.36, yaw_deg=8)
+                  build_vario("RizkyVario", (0.85, 10.2, 0), 8, RIZKY_RED, WHITE_ACC, RIZKY_RED)
+                  make_sprite_plane("RizkyRide", "sprites/rizky_ride.png", (0.72, 10.2, 0.44), height=1.36, yaw_deg=8)
+                  cam = place_cam((-1.4, 3.3, 1.02), (0.1, 9.0, 0.85), lens=38)
+                  bpy.context.scene.frame_set(1)
+                  cam.keyframe_insert("location", frame=1)
+                  bpy.context.scene.frame_set(2)
+                  cam.location.x += 0.45
+                  cam.location.y += 1.25
+                  cam.keyframe_insert("location", frame=2)
+                  bpy.context.scene.frame_set(1)
+                  setup_render(bpy.context.scene, samples=28, motion_blur=True, dof_dist=5.5, fstop=3.5)
+
+              elif sname == "s04_sirene_polisi":
+                  build_police_suv(loc=(0.2, 9.5, 0), yaw_deg=-138)
+                  make_sprite_plane("Arif", "sprites/arif_stand.png", (-1.55, 6.6, 0), height=1.82, yaw_deg=0)
+                  place_cam((-0.8, 1.2, 1.38), (0.0, 8.5, 1.12), lens=36)
+                  setup_render(bpy.context.scene, samples=28, dof_dist=7.0, fstop=3.2)
+
+              elif sname == "s05_pengejaran":
+                  build_vario("NanoVario", (-0.95, 14.2, 0), 90, NANO_BLK, GOLD, GOLD)
+                  make_sprite_plane("NanoRide", "sprites/nano_ride.png", (-0.95, 14.1, 0.44), height=1.28, yaw_deg=0)
+                  build_vario("RizkyVario", (0.95, 15.8, 0), 90, RIZKY_RED, WHITE_ACC, RIZKY_RED)
+                  make_sprite_plane("RizkyRide", "sprites/rizky_ride.png", (0.95, 15.7, 0.44), height=1.28, yaw_deg=0)
+                  build_police_suv(loc=(0.15, 7.6, 0), yaw_deg=90)
+                  cam = place_cam((-1.05, 1.6, 1.48), (0.0, 12.0, 1.05), lens=34)
+                  bpy.context.scene.frame_set(1)
+                  cam.keyframe_insert("location", frame=1)
+                  bpy.context.scene.frame_set(2)
+                  cam.location.y += 1.65
+                  cam.keyframe_insert("location", frame=2)
+                  bpy.context.scene.frame_set(1)
+                  setup_render(bpy.context.scene, samples=28, motion_blur=True, dof_dist=6.8, fstop=4.0)
+
+              elif sname == "s06_akhir_balapan":
+                  build_police_suv(loc=(1.6, 11.8, 0), yaw_deg=-155)
+                  make_sprite_plane("Arif", "sprites/arif_stand.png", (-0.45, 5.0, 0), height=1.86, yaw_deg=0)
+                  make_sprite_plane("Nano", "sprites/nano_stand.png", (1.35, 9.2, 0), height=1.74, yaw_deg=0)
+                  place_cam((-0.25, 0.7, 1.35), (-0.15, 5.2, 1.25), lens=42)
+                  setup_render(bpy.context.scene, samples=28, dof_dist=4.3, fstop=2.4)
+
+              elif sname == "s07_pesan_terakhir":
+                  build_vario("NanoVario", (-0.25, 7.8, 0), 22, NANO_BLK, GOLD, GOLD)
+                  make_sprite_plane("Nano", "sprites/nano_stand.png", (-1.15, 6.2, 0), height=1.80, yaw_deg=0)
+                  make_sprite_plane("Bima", "sprites/bima_stand.png", (1.10, 6.4, 0), height=1.80, yaw_deg=0)
+                  place_cam((0.0, 0.5, 1.36), (0.0, 14.0, 2.05), lens=32)
+                  setup_render(bpy.context.scene, samples=28, dof_dist=6.5, fstop=4.5)
+
+              os.makedirs("renders", exist_ok=True)
+              out_path = os.path.abspath(f"renders/{sname}.png")
+              bpy.context.scene.render.filepath = out_path
+              bpy.ops.render.render(write_still=True)
+              print(f"Rendered {out_path}")
+          EOF
+          blender --background --python render_v8.py
+
+      - name: Auto-QC & copy to qa/
+        run: |
+          python3 - << 'EOF'
+          import os, numpy as np
+          from PIL import Image, ImageDraw
+
+          files = sorted(f for f in os.listdir("renders") if f.endswith(".png"))
+          rows = []
+          thumbs = []
+          warns = 0
+          for f in files:
+              im = Image.open(os.path.join("renders", f)).convert("RGB")
+              arr = np.asarray(im, dtype=np.float32)
+              luma_arr = 0.299*arr[:,:,0] + 0.587*arr[:,:,1] + 0.114*arr[:,:,2]
+              luma = float(luma_arr.mean())
+              contrast = float(luma_arr.std())
+              dark = float((luma_arr < 8).mean() * 100)
+              clipw = float((luma_arr > 248).mean() * 100)
+              rb = float(arr[:,:,0].mean() / max(1.0, arr[:,:,2].mean()))
+              status = "**PASS**" if (dark < 25 and clipw < 10 and contrast > 20) else "**WARN**"
+              if status != "**PASS**": warns += 1
+              rows.append(f"| `{f}` | {im.width}x{im.height} | {luma:.1f} | {contrast:.1f} | {dark:.1f}% | {clipw:.1f}% | {rb:.2f} | {status} |")
+              th = im.resize((360, 640))
+              td = ImageDraw.Draw(th)
+              td.rectangle([0, 0, 360, 30], fill=(10,10,14))
+              td.text((8, 8), f[:-4], fill=(255,230,90))
+              thumbs.append(th)
+
+          os.makedirs("qa", exist_ok=True)
+          sheet = Image.new("RGB", (360*4, 640*2), (16,16,20))
+          for i, th in enumerate(thumbs[:8]):
+              sheet.paste(th, ((i%4)*360, (i//4)*640))
+          sheet.save("qa/qa_balapan_latest.jpg", quality=92)
+
+          with open("qa/qa_report_latest.md", "w") as out:
+              out.write("# AUTO-QC Report — NANO: Balapan Terakhir (v8 2.5D Hybrid Si Ronyoo Style)\n\n")
+              out.write("| Scene | Res | Luma | Contrast | Dark% | ClipW% | R/B Ratio | Status |\n")
+              out.write("|---|---|---|---|---|---|---|---|\n")
+              out.write("\n".join(rows))
+              out.write(f"\n\n**Summary:** {len(files)} frames checked, {warns} warnings.\n")
+          print(open("qa/qa_report_latest.md").read())
+          EOF
+
+      - name: Commit qa/ to main [skip ci]
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add qa/qa_report_latest.md qa/qa_balapan_latest.jpg
+          git commit -m "Update Auto-QC for v8 2.5D Hybrid [skip ci]" || true
+          git push
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nano-balapan-terakhir-v8-hybrid25d
+          path: |
+            renders/*.png
+            sprites/*.png
+            qa/*
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create balapan-v8-hybrid25d renders/*.png qa/qa_balapan_latest.jpg qa/qa_report_latest.md --title "NANO Balapan Terakhir v8 (2.5D Hybrid)" --notes "2.5D Hybrid Si Ronyoo-style cutout characters + streamlined Honda Vario racing + rear chase s05 + daylight s07." --prerelease || true
