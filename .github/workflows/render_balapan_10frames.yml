@@ -1,0 +1,205 @@
+name: nano-balapan-terakhir-10frames
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/render_balapan_10frames.yml"]
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Blender 4.5 & deps
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 >/dev/null
+          pip install --no-cache-dir 'bpy==4.5.*' pillow numpy
+      - name: Build textures & render 10 Cycles 4.5 frames
+        run: |
+          mkdir -p work/textures work/plates work/output
+          python3 - <<'PY'
+          from pathlib import Path
+          import math, numpy as np
+          from PIL import Image, ImageDraw, ImageFont
+          import bpy
+          from mathutils import Vector
+
+          TEX, OUT = Path("work/textures"), Path("work/plates")
+          try:
+              fb = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 108)
+              fs = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 44)
+          except Exception:
+              fb = fs = ImageFont.load_default()
+          ph = Image.new("RGB", (512, 1024), (14, 18, 28)); dr = ImageDraw.Draw(ph)
+          dr.text((155, 190), "IBU", fill=(255, 255, 255), font=fb)
+          dr.text((115, 325), "Memanggil...", fill=(168, 200, 255), font=fs)
+          dr.ellipse([166, 440, 346, 620], fill=(42, 62, 92), outline=(140, 190, 255), width=6)
+          dr.ellipse([90, 760, 210, 880], fill=(220, 56, 56)); dr.ellipse([302, 760, 422, 880], fill=(44, 196, 98))
+          ph.save(TEX / "phone_ibu.png")
+          pl = Image.new("RGB", (1024, 512), (242, 245, 250)); dr = ImageDraw.Draw(pl)
+          dr.rectangle([0, 180, 1024, 340], fill=(22, 72, 152))
+          for x in range(0, 1024, 64):
+              dr.rectangle([x, 340, x+32, 376], fill=(22, 72, 152)); dr.rectangle([x+32, 376, x+64, 412], fill=(22, 72, 152))
+          dr.text((310, 218), "POLISI", fill=(255, 255, 255), font=fb); pl.save(TEX / "police_livery.png")
+          arr = np.clip(70 + np.random.default_rng(99).normal(0, 16, (1024, 1024, 1)), 28, 128).astype(np.uint8)
+          Image.fromarray(np.repeat(arr, 3, axis=2)).save(TEX / "asphalt_wet.png")
+
+          def srgb(h):
+              h = h.lstrip("#"); v = [int(h[i:i+2], 16)/255.0 for i in (0, 2, 4)]
+              return tuple(c/12.92 if c <= 0.04045 else ((c+0.055)/1.055)**2.4 for c in v) + (1.0,)
+          def si(b, k, v):
+              if k in b.inputs: b.inputs[k].default_value = v
+          def pbr(n, col="#ccc", rough=0.65, met=0.0, coat=0.0, emit=None, es=0.0, tex=None):
+              m = bpy.data.materials.new(n); m.use_nodes = True; nt = m.node_tree; b = nt.nodes.get("Principled BSDF")
+              si(b, "Roughness", rough); si(b, "Metallic", met)
+              if coat > 0: si(b, "Coat Weight", coat); si(b, "Coat Roughness", 0.05)
+              if tex and Path(tex).exists():
+                  tx = nt.nodes.new("ShaderNodeTexImage"); tx.image = bpy.data.images.load(str(tex))
+                  nt.links.new(tx.outputs["Color"], b.inputs["Base Color"])
+                  if emit == "TEX": nt.links.new(tx.outputs["Color"], b.inputs["Emission Color"]); si(b, "Emission Strength", es)
+              else:
+                  si(b, "Base Color", srgb(col))
+                  if emit: si(b, "Emission Color", srgb(emit)); si(b, "Emission Strength", es)
+              return m
+          def box(n, l, s, m, rot=(0,0,0), p=None):
+              bpy.ops.mesh.primitive_cube_add(size=1, location=l, rotation=rot); o = bpy.context.active_object
+              o.name = n; o.scale = s; o.data.materials.append(m)
+              if p: o.parent = p
+              return o
+          def sph(n, l, s, m, p=None):
+              bpy.ops.mesh.primitive_uv_sphere_add(segments=18, ring_count=12, radius=1, location=l); o = bpy.context.active_object
+              o.name = n; o.scale = s; o.data.materials.append(m)
+              for pl in o.data.polygons: pl.use_smooth = True
+              if p: o.parent = p
+              return o
+          def cyl(n, l, r, d, m, rot=(0,0,0), p=None):
+              bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=r, depth=d, location=l, rotation=rot); o = bpy.context.active_object
+              o.name = n; o.data.materials.append(m)
+              for pl in o.data.polygons: pl.use_smooth = True
+              if p: o.parent = p
+              return o
+          def lgt(n, typ, loc, col, en, sz=2.0):
+              ld = bpy.data.lights.new(n, typ); ld.color = col; ld.energy = en
+              if typ == "AREA": ld.size = sz
+              lo = bpy.data.objects.new(n, ld); bpy.context.collection.objects.link(lo); lo.location = loc
+
+          bpy.ops.wm.read_factory_settings(use_empty=True); scn = bpy.context.scene
+          scn.render.engine = "CYCLES"; scn.cycles.device = "CPU"; scn.cycles.threads_mode = "AUTO"
+          scn.cycles.samples = 32; scn.cycles.use_adaptive_sampling = True; scn.cycles.use_denoising = False
+          scn.cycles.max_bounces = 5; scn.cycles.diffuse_bounces = 2; scn.cycles.glossy_bounces = 2
+          scn.render.resolution_x = 540; scn.render.resolution_y = 960; scn.render.image_settings.file_format = "PNG"
+          try: scn.view_settings.view_transform = "AgX"; scn.view_settings.look = "AgX - Medium High Contrast"
+          except Exception: scn.view_settings.view_transform = "Filmic"
+          M = {
+              "aw": pbr("AW","#22262e",0.14,0,0.75,tex=TEX/"asphalt_wet.png"), "ad": pbr("AD","#4c5058",0.84),
+              "cw": pbr("CW","#eceef2",0.74), "cb": pbr("CB","#1d2026",0.78), "gr": pbr("GR","#3f6e34",0.92),
+              "st": pbr("ST","#b4bcc8",0.32,0.82), "mt": pbr("MT","#c8ced8",0.24,0.92), "rb": pbr("RB","#1a1c20",0.82),
+              "bk": pbr("BK","#181a20",0.14,0.6,1.0), "rd": pbr("RD","#7a141c",0.14,0.58,1.0),
+              "pb": pbr("PB","#dce3ee",0.2,0.35,1.0,tex=TEX/"police_livery.png"), "gd": pbr("GD","#0f172a",0.05,0,1.0),
+              "lr": pbr("LR","#ff2638",0.1,emit="#ff2638",es=16), "lb": pbr("LB","#2680ff",0.1,emit="#2680ff",es=16),
+              "lp": pbr("LP","#b44cff",0.1,emit="#b44cff",es=14), "hl": pbr("HL","#fff6dc",0.05,emit="#fff6dc",es=18),
+              "sk": pbr("SK","#ecc0a0",0.46), "hr": pbr("HR","#18161a",0.3),
+              "nj": pbr("NJ","#1e293b",0.58), "rj": pbr("RJ","#6e1d26",0.58), "dj": pbr("DJ","#3b6e5c",0.62),
+              "pj": pbr("PJ","#6e5c4a",0.68), "jn": pbr("JN","#202b3d",0.78), "sw": pbr("SW","#343b48",0.78),
+              "pi": pbr("PI","#fff",0.08,emit="TEX",es=3.5,tex=TEX/"phone_ibu.png"), "wi": pbr("WI","#2b3648",0.8),
+              "lf": pbr("LF","#2f6b32",0.64), "tr": pbr("TR","#5c402c",0.86), "mw": pbr("MW","#f4f6f8",0.48),
+          }
+          def bike(n,x,y,yw,bm):
+              rt = bpy.data.objects.new(n,None); bpy.context.collection.objects.link(rt); rt.location=(x,y,0); rt.rotation_euler=(0,0,math.radians(yw))
+              sph(n+"f",(0,0.15,0.72),(0.3,0.85,0.3),bm,rt); sph(n+"s",(0,-0.45,0.78),(0.18,0.34,0.08),M["rb"],rt)
+              for wy in (-0.68,0.72): cyl(f"{n}w{wy}",(0,wy,0.32),0.32,0.15,M["rb"],(0,math.pi/2,0),rt)
+              sph(n+"h",(0,0.98,0.78),(0.11,0.06,0.08),M["hl"],rt); sph(n+"t",(0,-0.86,0.82),(0.1,0.05,0.05),M["lr"],rt)
+          def ch(n,x,y,z,yw,jm,helm=False):
+              rt = bpy.data.objects.new(n,None); bpy.context.collection.objects.link(rt); rt.location=(x,y,z); rt.rotation_euler=(0,0,math.radians(yw))
+              for lx in (-0.11,0.11): cyl(f"{n}l{lx}",(lx,0,0.44),0.065,0.84,M["jn"],p=rt)
+              sph(n+"to",(0,0,1.08),(0.21,0.15,0.29),jm,rt); sph(n+"hd",(0,0,1.56),(0.17,0.18,0.19),M["sk"],rt)
+              if helm: sph(n+"hm",(0,0,1.57),(0.21,0.22,0.21),M["bk"],rt)
+              else: sph(n+"hr",(0,-0.02,1.63),(0.18,0.18,0.16),M["hr"],rt)
+              for sx in (-0.25,0.25): cyl(f"{n}a{sx}",(sx,0,1.02),0.05,0.46,jm,p=rt)
+          def sw(mode):
+              w = scn.world or bpy.data.worlds.new("W"); scn.world = w; w.use_nodes = True; nt = w.node_tree; nt.nodes.clear()
+              o = nt.nodes.new("ShaderNodeOutputWorld"); b = nt.nodes.new("ShaderNodeBackground")
+              if mode == "morning":
+                  s = nt.nodes.new("ShaderNodeTexSky"); s.sky_type = "NISHITA"; s.sun_elevation = math.radians(24); s.sun_rotation = math.radians(-110)
+                  b.inputs["Strength"].default_value = 0.65; nt.links.new(s.outputs["Color"], b.inputs["Color"])
+              else:
+                  b.inputs["Color"].default_value = srgb("#0b1224" if mode=="night" else "#1e293b"); b.inputs["Strength"].default_value = 0.5
+              nt.links.new(b.outputs["Background"], o.inputs["Surface"])
+
+          box("BR",(0,20,0),(8.2,56,0.08),M["aw"])
+          for i in range(18):
+              y = -4+i*2.6; za = 1.4+math.sin((i/17)*math.pi)*6.8
+              lm = M["lr"] if i%3==0 else (M["lp"] if i%3==1 else M["lb"])
+              for sx in (-4.1,4.1):
+                  cyl(f"AR{i}{sx}",(sx,y,za/2),0.14,za,M["st"]); sph(f"AL{i}{sx}",(sx*0.96,y,za),(0.18,0.18,0.18),lm)
+              if i%2==0: cyl(f"AT{i}",(0,y,za),0.11,8.2,M["st"],(0,math.pi/2,0))
+          lgt("RK1","AREA",(-2,14,7.5),(0.95,0.28,0.65),1400,6); lgt("RK2","AREA",(2,26,7.5),(0.25,0.55,1.0),1400,6)
+          bike("MN",-1.4,8,0,M["bk"]); bike("MR",1.5,8.4,-8,M["rd"])
+          ch("CN",-0.6,8.2,0.04,-55,M["nj"]); ch("CR",0.9,8.8,0.04,125,M["rj"]); ch("CD",-2.2,11.2,0.04,-145,M["dj"])
+
+          box("CRd",(55,15,0),(10,50,0.08),M["aw"])
+          for i in range(6):
+              by = i*7.5; box(f"SL{i}",(47.5,by,3),(5,6.4,6),M["sw"]); box(f"SR{i}",(62.5,by,3),(5,6.4,6),M["sw"])
+              lgt(f"LP{i}","POINT",(51.5,by+2,6.5),(1,0.8,0.52),900)
+          bike("RN",53.6,12,0,M["bk"]); bike("RR",56.4,13.8,0,M["rd"])
+          ch("RCN",53.6,11.7,0.35,0,M["nj"],True); ch("RCR",56.4,13.5,0.35,0,M["rj"],True)
+          pc = bpy.data.objects.new("PC",None); bpy.context.collection.objects.link(pc); pc.location=(56,25.5,0); pc.rotation_euler=(0,0,math.radians(175))
+          box("PCB",(0,0,0.72),(1.88,4.35,0.76),M["pb"],p=pc); box("PCC",(0,-0.22,1.32),(1.58,2.25,0.56),M["gd"],p=pc)
+          box("PBR",(-0.36,-0.1,1.68),(0.42,0.22,0.12),M["lr"],p=pc); box("PBB",(0.36,-0.1,1.68),(0.42,0.22,0.12),M["lb"],p=pc)
+          lgt("PR","POINT",(55.5,25.5,2.1),(1,0.1,0.12),260); lgt("PB","POINT",(56.5,25.5,2.1),(0.12,0.45,1),260)
+          ch("CP",54,22.8,0.04,170,M["pj"]); ch("SN",53.6,21,0.04,-10,M["nj"])
+
+          box("IF",(110,0,0),(8,8,0.1),M["ad"]); box("IB",(110,3.6,2),(8,0.2,4),M["wi"]); ch("IN",110,1.9,0.05,180,M["nj"])
+          box("PH",(110.22,1.38,1.15),(0.16,0.02,0.30),M["pi"],(0.25,0,0)); lgt("IC","AREA",(110,0.5,3.4),(0.68,0.82,1),420,3)
+
+          box("AG",(170,16,0),(40,40,0.08),M["gr"]); box("ARd",(170,3.5,0.02),(38,6,0.08),M["ad"])
+          for i in range(14): box(f"C{i}",(159+i*1.6,6.6,0.16),(1.5,0.38,0.24),M["cw"] if i%2==0 else M["cb"])
+          bpy.ops.object.text_add(location=(163.2,8.2,0.42),rotation=(math.pi/2,0,0))
+          tx = bpy.context.active_object; tx.data.body="ALUN ALUN LUMAJANG"; tx.data.extrude=0.18; tx.data.size=1.25; tx.data.materials.append(M["mw"])
+          for txx in (161,165,169,173,177,181):
+              cyl(f"TT{txx}",(txx,14.5,2.5),0.22,5,M["tr"]); sph(f"TL{txx}",(txx,14.5,6.2),(1.55,1.55,3.2),M["lf"])
+          ch("FN",168.8,3.5,0.06,-15,M["nj"]); ch("FD",170,3.7,0.06,15,M["dj"]); bike("FB",167.2,3.4,25,M["bk"])
+
+          bpy.ops.wm.save_as_mainfile(filepath="work/output/nano_balapan_terakhir_10frames.blend")
+          cd = bpy.data.cameras.new("Cam"); co = bpy.data.objects.new("Cam", cd); bpy.context.collection.objects.link(co); scn.camera = co
+          shots = [
+              ("bt_01_aerial_lumajang.png",(0.5,-10,8.8),(0,20,2.8),24,4.0,"night"),
+              ("bt_02_jembatan_pelangi.png",(0,-3,2),(0,20,3.4),26,3.2,"night"),
+              ("bt_03_nano_datang.png",(-3.4,3.5,0.95),(-1,8,0.9),32,2.4,"night"),
+              ("bt_04_pertemuan.png",(-0.2,4.8,1.48),(0.1,8.6,1.25),34,2.8,"night"),
+              ("bt_05_tantangan_dika.png",(-3.2,12.6,1.52),(0.3,8.6,1.22),35,2.4,"night"),
+              ("bt_06_balapan_jalan.png",(51.4,6.2,1.35),(55,13,1.1),28,2.8,"night"),
+              ("bt_07_polisi_datang.png",(51.8,17.5,1.55),(56,25,1.1),28,3.2,"night"),
+              ("bt_08_interogasi_polisi.png",(51.5,19.2,1.45),(53.8,22,1.3),38,2.2,"night"),
+              ("bt_09_telepon_ibu.png",(110.22,0.45,1.15),(110.18,1.45,1.18),46,2.0,"interior"),
+              ("bt_10_alun_alun_pagi.png",(169.5,-4.5,2.1),(170,9,2),26,4.0,"morning"),
+          ]
+          for fn, lo, tg, ln, fs, md in shots:
+              sw(md); lv, tv = Vector(lo), Vector(tg)
+              co.location = lv; co.rotation_euler = (tv-lv).to_track_quat("-Z","Y").to_euler()
+              cd.lens = ln; cd.dof.use_dof = True; cd.dof.focus_distance = (tv-lv).length; cd.dof.aperture_fstop = fs
+              scn.render.filepath = str(OUT / fn); bpy.ops.render.render(write_still=True)
+          tw, th = 324, 576; sh = Image.new("RGB", (tw*5, th*2), (14,16,22)); dr = ImageDraw.Draw(sh)
+          for i, (fn, *_) in enumerate(shots):
+              im = Image.open(OUT/fn).convert("RGB").resize((tw, th), Image.Resampling.LANCZOS)
+              r, c = divmod(i, 5); sh.paste(im, (c*tw, r*th))
+              dr.rectangle([c*tw+6, r*th+6, c*tw+260, r*th+32], fill=(0,0,0))
+              dr.text((c*tw+12, r*th+12), fn.replace(".png",""), fill=(255,232,120))
+          sh.save(OUT/"qa_balapan_10frames.jpg", quality=92)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nano-balapan-terakhir-10frames
+          path: |
+            work/plates/*.png
+            work/plates/qa_balapan_10frames.jpg
+            work/output/nano_balapan_terakhir_10frames.blend
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "balapan-10frames" -y 2>/dev/null || true
+          gh release create "balapan-10frames" work/plates/qa_balapan_10frames.jpg work/plates/bt_*.png work/output/nano_balapan_terakhir_10frames.blend --prerelease -t "NANO Balapan Terakhir — 10 Frames" -n "10 Cycles frames + 5x2 QA sheet"
