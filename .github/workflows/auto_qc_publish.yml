@@ -1,0 +1,104 @@
+name: auto-qc-and-commit-qa
+
+on:
+  workflow_run:
+    workflows: ["nano-balapan-terakhir-v6-master"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  qc:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Pillow & NumPy
+        run: pip install --quiet pillow numpy
+
+      - name: Download latest v6 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/qc_in
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            RUN_ID="${{ github.event.workflow_run.id }}"
+          else
+            RUN_ID=$(gh run list -R "${{ github.repository }}" --workflow="render_balapan_v6_master.yml" --status=success --limit 1 --json databaseId -q '.[0].databaseId')
+          fi
+          echo "Downloading artifact from run $RUN_ID"
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n "nano-balapan-terakhir-v6-master" -D /tmp/qc_in
+
+      - name: Run Automated Image QC & update qa/
+        run: |
+          python3 - << 'EOF'
+          import os, glob, shutil
+          import numpy as np
+          from PIL import Image
+
+          os.makedirs("qa", exist_ok=True)
+          pngs = sorted(glob.glob("/tmp/qc_in/*.png"))
+          lines = [
+              "# AUTO-QC Report — NANO: Balapan Terakhir (v6 Master)",
+              "",
+              "| Scene | Res | Luma | Contrast | Dark% | ClipW% | R/B Ratio | Status |",
+              "|---|---|---:|---:|---:|---:|---:|---|",
+          ]
+          flags = 0
+          for fp in pngs:
+              name = os.path.basename(fp)
+              im = Image.open(fp).convert("RGB")
+              w, h = im.size
+              arr = np.asarray(im, dtype=np.float32)
+              luma = 0.2126 * arr[:,:,0] + 0.7152 * arr[:,:,1] + 0.0722 * arr[:,:,2]
+              mean_l = float(luma.mean())
+              std_l = float(luma.std())
+              dark_pct = float((luma < 12).mean() * 100.0)
+              clip_pct = float((luma > 248).mean() * 100.0)
+              r_mean = float(arr[:,:,0].mean())
+              b_mean = max(float(arr[:,:,2].mean()), 1.0)
+              rb = r_mean / b_mean
+              issues = []
+              if std_l < 18.0: issues.append("LOW_CONTRAST/BLOCKED")
+              if clip_pct > 25.0: issues.append("OVEREXPOSED")
+              if dark_pct > 65.0: issues.append("TOO_DARK")
+              status = "PASS" if not issues else "WARN: " + ",".join(issues)
+              if issues: flags += 1
+              lines.append(f"| `{name}` | {w}x{h} | {mean_l:.1f} | {std_l:.1f} | {dark_pct:.1f}% | {clip_pct:.1f}% | {rb:.2f} | **{status}** |")
+
+          lines.append("")
+          lines.append(f"**Summary:** {len(pngs)} frames checked, {flags} warnings.")
+          report = "\n".join(lines)
+          print(report)
+          with open("qa/qa_report_latest.md", "w") as f:
+              f.write(report + "\n")
+
+          qa_jpg = "/tmp/qc_in/qa_balapan_v6_master.jpg"
+          if os.path.exists(qa_jpg):
+              shutil.copy2(qa_jpg, "qa/qa_balapan_latest.jpg")
+              print("Copied:", "qa/qa_balapan_latest.jpg")
+          EOF
+
+      - name: Commit qa/ to main [skip ci]
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add qa/qa_balapan_latest.jpg qa/qa_report_latest.md
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Update latest Auto-QC report and contact sheet [skip ci]"
+            git push origin main
+          fi
