@@ -1,0 +1,43 @@
+name: render-blender-test
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: "Scene numbers, comma separated"
+        required: false
+        default: "1,3,5"
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [1, 3, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender 4.5 LTS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 > /dev/null
+          curl -sL -o /tmp/blender.tar.xz https://download.blender.org/release/Blender4.5/blender-4.5.3-linux-x64.tar.xz
+          mkdir -p /tmp/blender && tar -xf /tmp/blender.tar.xz -C /tmp/blender --strip-components=1
+          /tmp/blender/blender --version
+          nproc; free -h | head -2
+      - name: Render test frame scene ${{ matrix.scene }}
+        run: |
+          mkdir -p out
+          start=$(date +%s)
+          OUT_DIR=$PWD/out /tmp/blender/blender -b --factory-startup --python blender/balapan.py -- --scenes ${{ matrix.scene }} 2>&1 | tee render-scene-${{ matrix.scene }}.log
+          end=$(date +%s)
+          echo "WALL_SECONDS=$((end-start))" | tee timing-scene-${{ matrix.scene }}.txt
+          grep RENDERED render-scene-${{ matrix.scene }}.log || true
+          ls -lh out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blender-test-scene-${{ matrix.scene }}
+          path: |
+            out/
+            render-scene-${{ matrix.scene }}.log
+            timing-scene-${{ matrix.scene }}.txt
+          retention-days: 14
