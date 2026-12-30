@@ -622,7 +622,9 @@ jobs:
               bpy.ops.render.render(write_still=True)
               print(f"Rendered {out_path}")
           EOF
-          blender --background --python render_v8.py
+          BLENDER=$(command -v blender || find "$PWD" /opt /tmp /home -maxdepth 5 -type f -name blender -executable 2>/dev/null | head -n 1)
+          echo "Using Blender: $BLENDER"
+          "$BLENDER" --background --python render_v8.py
 
       - name: Auto-QC & copy to qa/
         run: |
