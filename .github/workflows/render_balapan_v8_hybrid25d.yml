@@ -254,7 +254,7 @@ jobs:
               mapping = nt.nodes.new("ShaderNodeMapping")
               mapping.inputs["Scale"].default_value = (6.0, 22.0, 1.0)
               nt.links.new(tex_c.outputs["UV"], mapping.inputs["Vector"])
-              for p in ("assets/pbr/asphalt_diff.jpg", "pbr/asphalt_02_diff_2k.jpg"):
+              for p in ("/tmp/cc0/asphalt_diff.jpg", "assets/pbr/asphalt_diff.jpg", "pbr/asphalt_02_diff_2k.jpg"):
                   if os.path.exists(p):
                       t = nt.nodes.new("ShaderNodeTexImage")
                       t.image = bpy.data.images.load(os.path.abspath(p))
@@ -264,7 +264,7 @@ jobs:
                       nt.links.new(t.outputs["Color"], hsv.inputs["Color"])
                       nt.links.new(hsv.outputs["Color"], bsdf.inputs["Base Color"])
                       break
-              for p in ("assets/pbr/asphalt_rough.jpg", "pbr/asphalt_02_rough_2k.jpg"):
+              for p in ("/tmp/cc0/asphalt_rough.jpg", "assets/pbr/asphalt_rough.jpg", "pbr/asphalt_02_rough_2k.jpg"):
                   if os.path.exists(p):
                       tr = nt.nodes.new("ShaderNodeTexImage")
                       tr.image = bpy.data.images.load(os.path.abspath(p))
@@ -473,7 +473,7 @@ jobs:
               world.use_nodes = True
               wn = world.node_tree
               bg = wn.nodes.get("Background")
-              hdri_candidates = ("assets/hdri/sunrise.hdr", "hdri/spruit_sunrise_2k.hdr") if is_sunrise else ("assets/hdri/evening.hdr", "hdri/modern_evening_street_2k.hdr")
+              hdri_candidates = ("/tmp/cc0/sunrise.hdr", "assets/hdri/sunrise.hdr", "hdri/spruit_sunrise_2k.hdr") if is_sunrise else ("/tmp/cc0/evening.hdr", "assets/hdri/evening.hdr", "hdri/modern_evening_street_2k.hdr")
               loaded = False
               for hp in hdri_candidates:
                   if os.path.exists(hp):
@@ -622,9 +622,8 @@ jobs:
               bpy.ops.render.render(write_still=True)
               print(f"Rendered {out_path}")
           EOF
-          BLENDER=$(command -v blender || find "$PWD" /opt /tmp /home -maxdepth 5 -type f -name blender -executable 2>/dev/null | head -n 1)
-          echo "Using Blender: $BLENDER"
-          "$BLENDER" --background --python render_v8.py
+          echo "Running render_v8.py with pip bpy==4.5.*"
+          python3 render_v8.py
 
       - name: Auto-QC & copy to qa/
         run: |
@@ -690,4 +689,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create balapan-v8-hybrid25d renders/*.png qa/qa_balapan_latest.jpg qa/qa_report_latest.md --title "NANO Balapan Terakhir v8 (2.5D Hybrid)" --notes "2.5D Hybrid Si Ronyoo-style cutout characters + streamlined Honda Vario racing + rear chase s05 + daylight s07." --prerelease || true
+          gh release create balapan-v8-hybrid25d --repo "${{ github.repository }}" renders/*.png qa/qa_balapan_latest.jpg qa/qa_report_latest.md --title "NANO Balapan Terakhir v8 (2.5D Hybrid)" --notes "2.5D Hybrid Si Ronyoo-style cutout characters + streamlined Honda Vario racing + rear chase s05 + daylight s07." --prerelease || true
