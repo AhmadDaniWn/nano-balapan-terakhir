@@ -1,0 +1,441 @@
+name: nano-balapan-terakhir-v31-lookdev
+
+on:
+  push:
+    paths:
+      - '.github/workflows/render_balapan_v31.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Clone EL4CTEO blender-skills reference
+        run: |
+          git clone --depth 1 https://github.com/EL4CTEO/blender-skills.git /tmp/el4cteo-blender-skills || true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Blender 4.5 & dependencies
+        run: |
+          pip install --quiet "bpy==4.5.*" pillow numpy
+
+      - name: Render v3.1 fixed 7-scene keyframes (720x1280)
+        run: |
+          cat << 'EOF' > /tmp/build_v31.py
+          import os, math, bpy
+          from mathutils import Vector
+          from PIL import Image, ImageDraw, ImageFont
+
+          os.makedirs("out_v31", exist_ok=True)
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          scene = bpy.context.scene
+          scene.render.engine = 'CYCLES'
+          scene.cycles.device = 'CPU'
+          scene.cycles.samples = 32
+          scene.cycles.max_bounces = 4
+          scene.cycles.diffuse_bounces = 2
+          scene.cycles.glossy_bounces = 2
+          scene.cycles.use_denoising = True
+          scene.cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+          scene.render.resolution_x = 720
+          scene.render.resolution_y = 1280
+          scene.render.resolution_percentage = 100
+          scene.render.image_settings.file_format = 'PNG'
+          scene.view_settings.view_transform = 'AgX'
+          scene.view_settings.look = 'AgX - Punchy'
+
+          scene.use_nodes = True
+          ct = scene.node_tree
+          ct.nodes.clear()
+          rl = ct.nodes.new('CompositorNodeRLayers')
+          gl = ct.nodes.new('CompositorNodeGlare')
+          gl.glare_type = 'FOG_GLOW'
+          gl.quality = 'MEDIUM'
+          gl.threshold = 2.4
+          gl.mix = -0.68
+          co = ct.nodes.new('CompositorNodeComposite')
+          ct.links.new(rl.outputs['Image'], gl.inputs['Image'])
+          ct.links.new(gl.outputs['Image'], co.inputs['Image'])
+
+          decal_path = "/tmp/polisi_decal.png"
+          di = Image.new("RGB", (512, 160), (235, 240, 245))
+          dd = ImageDraw.Draw(di)
+          dd.rectangle([0, 56, 512, 108], fill=(16, 54, 145))
+          dd.rectangle([0, 108, 512, 118], fill=(195, 28, 32))
+          try:
+              fnt = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 44)
+          except Exception:
+              fnt = ImageFont.load_default()
+          dd.text((155, 58), "POLISI", fill=(255, 255, 255), font=fnt)
+          di.save(decal_path)
+
+          world = bpy.data.worlds.new("World")
+          scene.world = world
+          world.use_nodes = True
+          wt = world.node_tree
+          wt.nodes.clear()
+          w_out = wt.nodes.new('ShaderNodeOutputWorld')
+          w_bg = wt.nodes.new('ShaderNodeBackground')
+          w_cr = wt.nodes.new('ShaderNodeValToRGB')
+          w_sep = wt.nodes.new('ShaderNodeSeparateXYZ')
+          w_tc = wt.nodes.new('ShaderNodeTexCoord')
+          wt.links.new(w_tc.outputs['Generated'], w_sep.inputs['Vector'])
+          wt.links.new(w_sep.outputs['Z'], w_cr.inputs['Fac'])
+          wt.links.new(w_cr.outputs['Color'], w_bg.inputs['Color'])
+          wt.links.new(w_bg.outputs['Background'], w_out.inputs['Surface'])
+
+          def set_sky(horizon, zenith, strength=0.6):
+              el = w_cr.color_ramp.elements
+              el[0].position = 0.0
+              el[0].color = (*horizon, 1.0)
+              el[1].position = 0.65
+              el[1].color = (*zenith, 1.0)
+              w_bg.inputs['Strength'].default_value = strength
+
+          def pbr(name, color, rough=0.5, metal=0.0, coat=0.0, sss=0.0, sheen=0.0, bump_scale=0.0, bump_str=0.0, emit=None, emit_str=0.0):
+              m = bpy.data.materials.new(name)
+              m.use_nodes = True
+              nt = m.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = (*color, 1.0)
+              bsdf.inputs["Roughness"].default_value = rough
+              bsdf.inputs["Metallic"].default_value = metal
+              if "Coat Weight" in bsdf.inputs: bsdf.inputs["Coat Weight"].default_value = coat
+              if "Subsurface Weight" in bsdf.inputs: bsdf.inputs["Subsurface Weight"].default_value = sss
+              if "Sheen Weight" in bsdf.inputs: bsdf.inputs["Sheen Weight"].default_value = sheen
+              if bump_scale > 0:
+                  tc = nt.nodes.new('ShaderNodeTexCoord')
+                  ns = nt.nodes.new('ShaderNodeTexNoise')
+                  ns.inputs['Scale'].default_value = bump_scale
+                  ns.inputs['Detail'].default_value = 8.0
+                  bm = nt.nodes.new('ShaderNodeBump')
+                  bm.inputs['Strength'].default_value = bump_str
+                  nt.links.new(tc.outputs['Object'], ns.inputs['Vector'])
+                  nt.links.new(ns.outputs['Fac'], bm.inputs['Height'])
+                  nt.links.new(bm.outputs['Normal'], bsdf.inputs['Normal'])
+              if emit:
+                  bsdf.inputs["Emission Color"].default_value = (*emit, 1.0)
+                  bsdf.inputs["Emission Strength"].default_value = emit_str
+              return m
+
+          m_asphalt = pbr("Asphalt", (0.048, 0.050, 0.056), rough=0.62, bump_scale=55.0, bump_str=0.32)
+          ant = m_asphalt.node_tree
+          absdf = ant.nodes.get("Principled BSDF")
+          ans = ant.nodes.new('ShaderNodeTexNoise')
+          ans.inputs['Scale'].default_value = 2.8
+          ans.inputs['Detail'].default_value = 6.0
+          amr = ant.nodes.new('ShaderNodeMapRange')
+          amr.inputs['To Min'].default_value = 0.30
+          amr.inputs['To Max'].default_value = 0.80
+          ant.links.new(ans.outputs['Fac'], amr.inputs['Value'])
+          ant.links.new(amr.outputs['Result'], absdf.inputs['Roughness'])
+
+          m_curb = pbr("Curb", (0.28, 0.28, 0.30), rough=0.86, bump_scale=28.0, bump_str=0.18)
+          m_line = pbr("Line", (0.90, 0.76, 0.20), rough=0.68, bump_scale=40.0, bump_str=0.12)
+          m_skin = pbr("Skin", (0.76, 0.54, 0.40), rough=0.46, sss=0.22)
+          m_hair = pbr("Hair", (0.035, 0.028, 0.024), rough=0.52, sheen=0.25)
+          m_eye_w = pbr("EyeW", (0.96, 0.96, 0.96), rough=0.08, coat=0.8)
+          m_eye_d = pbr("EyeD", (0.04, 0.025, 0.02), rough=0.05, coat=1.0)
+          m_nano = pbr("NanoHoodie", (0.045, 0.048, 0.056), rough=0.85, sheen=0.3, bump_scale=60, bump_str=0.08)
+          m_rizky = pbr("RizkyJacket", (0.64, 0.07, 0.08), rough=0.72, sheen=0.25, bump_scale=50, bump_str=0.08)
+          m_bima = pbr("BimaJacket", (0.36, 0.39, 0.44), rough=0.82, sheen=0.25, bump_scale=50, bump_str=0.08)
+          m_pol_top = pbr("PolTop", (0.32, 0.26, 0.19), rough=0.78, sheen=0.2, bump_scale=55, bump_str=0.06)
+          m_pol_bot = pbr("PolBot", (0.12, 0.10, 0.08), rough=0.84)
+          m_jeans = pbr("Jeans", (0.11, 0.17, 0.29), rough=0.88, bump_scale=70, bump_str=0.07)
+          m_shoe_w = pbr("ShoeW", (0.86, 0.86, 0.88), rough=0.45)
+          m_shoe_b = pbr("ShoeB", (0.05, 0.05, 0.06), rough=0.35, coat=0.3)
+          m_gold = pbr("Gold", (0.92, 0.72, 0.18), rough=0.25, metal=0.95)
+          m_bike_b = pbr("BikeBlack", (0.025, 0.027, 0.035), rough=0.16, metal=0.82, coat=1.0)
+          m_bike_r = pbr("BikeRed", (0.62, 0.025, 0.035), rough=0.16, metal=0.82, coat=1.0)
+          m_chrome = pbr("Chrome", (0.86, 0.88, 0.90), rough=0.12, metal=1.0)
+          m_tire = pbr("Tire", (0.038, 0.038, 0.040), rough=0.82, bump_scale=45, bump_str=0.18)
+          m_seat = pbr("Seat", (0.06, 0.06, 0.07), rough=0.78)
+          m_glass = pbr("Glass", (0.04, 0.06, 0.09), rough=0.06, metal=0.15, coat=1.0)
+          m_car_w = pbr("CarWhite", (0.90, 0.92, 0.95), rough=0.20, metal=0.18, coat=1.0)
+          m_car_blue = pbr("CarBlueMatte", (0.06, 0.19, 0.56), rough=0.30, coat=0.8)
+          m_steel = pbr("Steel", (0.20, 0.22, 0.25), rough=0.48, metal=0.75)
+          m_bldg = pbr("Bldg", (0.14, 0.14, 0.16), rough=0.88, bump_scale=14, bump_str=0.15)
+          m_win = pbr("WinWarm", (1.0, 0.80, 0.48), emit=(1.0, 0.78, 0.45), emit_str=3.5)
+          m_win_off = pbr("WinOff", (0.08, 0.10, 0.14), rough=0.25, metal=0.3)
+          m_tree_t = pbr("Trunk", (0.18, 0.12, 0.08), rough=0.92)
+          m_leaf = pbr("Leaf", (0.09, 0.24, 0.11), rough=0.82)
+          m_red_l = pbr("RedL", (1.0, 0.08, 0.05), emit=(1.0, 0.1, 0.05), emit_str=16.0)
+          m_blu_l = pbr("BluL", (0.06, 0.28, 1.0), emit=(0.08, 0.35, 1.0), emit_str=16.0)
+          m_head_l = pbr("HeadL", (1.0, 0.94, 0.82), emit=(1.0, 0.93, 0.78), emit_str=18.0)
+          m_lamp_w = pbr("LampW", (1.0, 0.78, 0.46), emit=(1.0, 0.76, 0.42), emit_str=12.0)
+
+          m_decal = bpy.data.materials.new("PolisiDecal")
+          m_decal.use_nodes = True
+          dnt = m_decal.node_tree
+          dbsdf = dnt.nodes.get("Principled BSDF")
+          dimg = dnt.nodes.new('ShaderNodeTexImage')
+          dimg.image = bpy.data.images.load(decal_path)
+          dnt.links.new(dimg.outputs['Color'], dbsdf.inputs['Base Color'])
+          dbsdf.inputs['Roughness'].default_value = 0.25
+
+          def part(kind, name, loc, scale, mat, rot=(0,0,0), bevel=0.0, parent=None):
+              if kind == 'cube':
+                  bpy.ops.mesh.primitive_cube_add(size=1, location=loc, rotation=rot)
+              elif kind == 'cyl':
+                  bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=0.5, depth=1, location=loc, rotation=rot)
+              elif kind == 'torus':
+                  bpy.ops.mesh.primitive_torus_add(major_radius=0.5, minor_radius=0.14, location=loc, rotation=rot)
+              elif kind == 'plane':
+                  bpy.ops.mesh.primitive_plane_add(size=1, location=loc, rotation=rot)
+              else:
+                  bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=16, radius=0.5, location=loc, rotation=rot)
+              o = bpy.context.active_object
+              o.name = name
+              o.scale = scale
+              if bevel > 0:
+                  b = o.modifiers.new("Bev", 'BEVEL')
+                  b.width = bevel
+                  b.segments = 2
+              o.data.materials.append(mat)
+              bpy.ops.object.shade_smooth()
+              if parent: o.parent = parent
+              return o
+
+          def build_char(name, x, y, top_mat, bot_mat, shoe_mat, yaw=0.0, police=False, brow_tilt=0.0, arm_pose=(0.06, -0.06)):
+              # Local front faces -Y
+              p = bpy.data.objects.new(f"CHAR_{name}", None)
+              p.location = (x, y, 0.0)
+              p.rotation_euler = (0, 0, yaw)
+              bpy.context.scene.collection.objects.link(p)
+              part('cube', f"{name}_ShL", (-0.11, -0.04, 0.045), (0.12, 0.24, 0.09), shoe_mat, bevel=0.025, parent=p)
+              part('cube', f"{name}_ShR", (0.11, -0.04, 0.045), (0.12, 0.24, 0.09), shoe_mat, bevel=0.025, parent=p)
+              part('cyl', f"{name}_LL", (-0.11, 0, 0.45), (0.135, 0.14, 0.74), bot_mat, parent=p)
+              part('cyl', f"{name}_LR", (0.11, 0, 0.45), (0.135, 0.14, 0.74), bot_mat, parent=p)
+              part('sphere', f"{name}_Hips", (0, 0, 0.80), (0.34, 0.23, 0.18), bot_mat, parent=p)
+              part('sphere', f"{name}_Torso", (0, 0, 1.07), (0.39, 0.25, 0.54), top_mat, parent=p)
+              part('cyl', f"{name}_Collar", (0, 0, 1.32), (0.20, 0.18, 0.08), top_mat, parent=p)
+              part('cube', f"{name}_Zip", (0, -0.122, 1.06), (0.024, 0.014, 0.46), m_shoe_b if not police else m_gold, parent=p)
+              if police:
+                  part('cube', f"{name}_Belt", (0, 0, 0.84), (0.35, 0.25, 0.06), m_shoe_b, bevel=0.01, parent=p)
+                  part('cube', f"{name}_Buckle", (0, -0.13, 0.84), (0.07, 0.02, 0.05), m_gold, parent=p)
+                  part('cube', f"{name}_Badge", (-0.09, -0.12, 1.16), (0.055, 0.02, 0.055), m_gold, parent=p)
+              # Tighter, seamless shoulders & arms
+              for sx, ang in ((-1, arm_pose[0]), (1, arm_pose[1])):
+                  part('sphere', f"{name}_Shd_{sx}", (sx*0.182, 0, 1.22), (0.115, 0.115, 0.12), top_mat, parent=p)
+                  part('cyl', f"{name}_Arm_{sx}", (sx*0.215, -0.015, 1.02), (0.10, 0.10, 0.45), top_mat, (0.06, ang, 0), parent=p)
+                  part('sphere', f"{name}_Hand_{sx}", (sx*0.232, -0.04, 0.79), (0.082, 0.088, 0.092), m_skin, parent=p)
+              part('cyl', f"{name}_Neck", (0, 0, 1.37), (0.115, 0.115, 0.12), m_skin, parent=p)
+              part('sphere', f"{name}_Head", (0, 0, 1.54), (0.26, 0.27, 0.30), m_skin, parent=p)
+              part('sphere', f"{name}_EarL", (-0.13, 0.0, 1.54), (0.045, 0.06, 0.08), m_skin, parent=p)
+              part('sphere', f"{name}_EarR", (0.13, 0.0, 1.54), (0.045, 0.06, 0.08), m_skin, parent=p)
+              for sx in (-1, 1):
+                  part('sphere', f"{name}_EyeW_{sx}", (sx*0.055, -0.118, 1.555), (0.058, 0.032, 0.062), m_eye_w, parent=p)
+                  part('sphere', f"{name}_Pupil_{sx}", (sx*0.055, -0.132, 1.555), (0.030, 0.018, 0.034), m_eye_d, parent=p)
+                  part('sphere', f"{name}_Catch_{sx}", (sx*0.048, -0.141, 1.566), (0.010, 0.008, 0.010), m_eye_w, parent=p)
+                  part('cube', f"{name}_Brow_{sx}", (sx*0.055, -0.128, 1.602), (0.062, 0.018, 0.016), m_hair, (0, sx*brow_tilt, 0), parent=p)
+              part('sphere', f"{name}_Nose", (0, -0.138, 1.515), (0.036, 0.042, 0.048), m_skin, parent=p)
+              part('cube', f"{name}_Mouth", (0, -0.128, 1.472), (0.065, 0.015, 0.012), m_eye_d, parent=p)
+              for hx, hy, hz, hs in ((0, 0.02, 1.64, (0.28,0.28,0.19)), (-0.08, -0.04, 1.67, (0.14,0.16,0.11)),
+                                     (0.08, -0.04, 1.67, (0.14,0.16,0.11)), (0, -0.08, 1.66, (0.16,0.11,0.09)),
+                                     (0, 0.11, 1.58, (0.25,0.14,0.20))):
+                  part('sphere', f"{name}_Hair_{hx}", (hx, hy, hz), hs, m_hair, parent=p)
+              if police:
+                  part('cyl', f"{name}_Cap", (0, 0.01, 1.69), (0.28, 0.28, 0.08), m_pol_bot, parent=p)
+                  part('cube', f"{name}_Visor", (0, -0.12, 1.66), (0.24, 0.14, 0.022), m_shoe_b, (0.18,0,0), bevel=0.008, parent=p)
+                  part('sphere', f"{name}_CapBadge", (0, -0.14, 1.70), (0.04, 0.02, 0.04), m_gold, parent=p)
+              return p
+
+          def build_bike(name, x, y, body_mat, yaw=0.0):
+              p = bpy.data.objects.new(f"BIKE_{name}", None)
+              p.location = (x, y, 0.0)
+              p.rotation_euler = (0, 0, yaw)
+              bpy.context.scene.collection.objects.link(p)
+              for wy in (-0.72, 0.72):
+                  part('torus', f"{name}_Tire_{wy}", (0, wy, 0.34), (0.54, 0.54, 0.54), m_tire, (0, math.pi/2, 0), parent=p)
+                  part('cyl', f"{name}_Rim_{wy}", (0, wy, 0.34), (0.42, 0.42, 0.08), m_chrome, (0, math.pi/2, 0), parent=p)
+                  part('cyl', f"{name}_Disc_{wy}", (0.07, wy, 0.34), (0.28, 0.28, 0.02), m_steel, (0, math.pi/2, 0), parent=p)
+              part('cube', f"{name}_Core", (0, 0.0, 0.62), (0.34, 1.15, 0.36), body_mat, bevel=0.08, parent=p)
+              part('sphere', f"{name}_Tank", (0, -0.18, 0.90), (0.40, 0.66, 0.28), body_mat, parent=p)
+              part('cube', f"{name}_Seat", (0, 0.30, 0.80), (0.28, 0.46, 0.10), m_seat, bevel=0.04, parent=p)
+              part('cube', f"{name}_Tail", (0, 0.66, 0.92), (0.24, 0.44, 0.14), body_mat, (-0.28,0,0), bevel=0.05, parent=p)
+              part('cube', f"{name}_TailL", (0, 0.88, 0.96), (0.16, 0.05, 0.06), m_red_l, parent=p)
+              part('cyl', f"{name}_Exhaust", (0.20, 0.45, 0.44), (0.10, 0.10, 0.72), m_chrome, (1.28, 0, 0), parent=p)
+              part('cyl', f"{name}_ForkL", (-0.11, -0.58, 0.66), (0.05, 0.05, 0.68), m_gold, (0.35, 0, 0), parent=p)
+              part('cyl', f"{name}_ForkR", (0.11, -0.58, 0.66), (0.05, 0.05, 0.68), m_gold, (0.35, 0, 0), parent=p)
+              part('cyl', f"{name}_Bar", (0, -0.45, 0.98), (0.68, 0.04, 0.04), m_chrome, (0, math.pi/2, 0), parent=p)
+              part('cube', f"{name}_Shield", (0, -0.60, 1.05), (0.30, 0.28, 0.025), m_glass, (0.95, 0, 0), parent=p)
+              part('sphere', f"{name}_Headlamp", (0, -0.74, 0.82), (0.18, 0.10, 0.12), m_head_l, parent=p)
+              return p
+
+          def build_police_car(x, y, yaw=0.0):
+              p = bpy.data.objects.new("POLICE_CAR", None)
+              p.location = (x, y, 0.0)
+              p.rotation_euler = (0, 0, yaw)
+              bpy.context.scene.collection.objects.link(p)
+              part('cube', "PC_Body", (0, 0, 0.68), (1.88, 4.45, 0.68), m_car_w, bevel=0.08, parent=p)
+              part('cube', "PC_Cabin", (0, 0.15, 1.26), (1.64, 2.35, 0.62), m_car_w, bevel=0.10, parent=p)
+              part('cube', "PC_WindF", (0, -0.98, 1.24), (1.46, 0.16, 0.44), m_glass, (0.45,0,0), parent=p)
+              part('cube', "PC_WindB", (0, 1.28, 1.24), (1.46, 0.12, 0.42), m_glass, (-0.3,0,0), parent=p)
+              part('cube', "PC_SideWin", (0, 0.18, 1.26), (1.66, 1.95, 0.36), m_glass, parent=p)
+              part('cube', "PC_Stripe", (0, 0, 0.72), (1.90, 4.42, 0.16), m_car_blue, parent=p)
+              part('plane', "PC_DecalL", (-0.955, 0.1, 0.72), (1.65, 0.52, 1.0), m_decal, (math.pi/2, 0, -math.pi/2), parent=p)
+              part('plane', "PC_DecalR", (0.955, 0.1, 0.72), (1.65, 0.52, 1.0), m_decal, (math.pi/2, 0, math.pi/2), parent=p)
+              part('cube', "PC_Grille", (0, -2.23, 0.60), (0.96, 0.08, 0.24), m_shoe_b, bevel=0.02, parent=p)
+              for sx in (-0.65, 0.65):
+                  part('cube', f"PC_HL_{sx}", (sx, -2.23, 0.72), (0.34, 0.08, 0.16), m_head_l, bevel=0.02, parent=p)
+                  part('cube', f"PC_TL_{sx}", (sx, 2.23, 0.74), (0.36, 0.08, 0.16), m_red_l, bevel=0.02, parent=p)
+              part('cube', "PC_BarBase", (0, 0.05, 1.59), (1.18, 0.26, 0.05), m_shoe_b, parent=p)
+              part('cube', "PC_BarR", (-0.32, 0.05, 1.65), (0.48, 0.22, 0.10), m_red_l, bevel=0.02, parent=p)
+              part('cube', "PC_BarB", (0.32, 0.05, 1.65), (0.48, 0.22, 0.10), m_blu_l, bevel=0.02, parent=p)
+              for wx in (-0.90, 0.90):
+                  for wy in (-1.35, 1.35):
+                      part('torus', f"PC_T_{wx}_{wy}", (wx, wy, 0.35), (0.56, 0.56, 0.60), m_tire, (0, math.pi/2, 0), parent=p)
+                      part('cyl', f"PC_R_{wx}_{wy}", (wx, wy, 0.35), (0.42, 0.42, 0.12), m_chrome, (0, math.pi/2, 0), parent=p)
+              return p
+
+          part('cube', "Road", (0, 0, -0.05), (12.0, 96.0, 0.10), m_asphalt)
+          for sx in (-5.6, 5.6):
+              part('cube', f"Curb_{sx}", (sx, 0, 0.12), (1.2, 96.0, 0.24), m_curb, bevel=0.02)
+              part('cube', f"Rail_{sx}", (sx + (0.45 if sx > 0 else -0.45), 0, 0.95), (0.08, 96.0, 0.08), m_steel)
+          for iy in range(-36, 40, 6):
+              part('cube', f"Dash_{iy}", (0, iy, 0.008), (0.16, 2.7, 0.016), m_line)
+
+          # Curved Jembatan Pelangi arches — cables ONLY on sides (±4.95), CLEAR road!
+          rainbow = [(1,0.18,0.15),(1,0.52,0.1),(1,0.88,0.15),(0.16,0.86,0.34),(0.16,0.54,1),(0.65,0.22,0.96)]
+          segs = 14
+          for i, c in enumerate(rainbow):
+              rm = pbr(f"Arch_{i}", c, rough=0.3, emit=c, emit_str=4.2)
+              y = -18 + i * 4.8
+              for s in range(segs):
+                  t0, t1 = s / segs, (s + 1) / segs
+                  x0, x1 = -5.6 + t0 * 11.2, -5.6 + t1 * 11.2
+                  z0, z1 = 0.2 + math.sin(t0 * math.pi) * 6.4, 0.2 + math.sin(t1 * math.pi) * 6.4
+                  mx, mz = (x0 + x1) * 0.5, (z0 + z1) * 0.5
+                  dx, dz = x1 - x0, z1 - z0
+                  length = math.hypot(dx, dz) + 0.06
+                  ang = math.atan2(dz, dx)
+                  part('cyl', f"Arc_{i}_{s}", (mx, y, mz), (0.24, 0.24, length), rm, (0, math.pi/2 - ang, 0))
+              for px in (-4.95, 4.95):
+                  zt = 0.2 + math.sin(((px + 5.6) / 11.2) * math.pi) * 6.4
+                  part('cyl', f"Cable_{i}_{px}", (px, y, zt * 0.5), (0.055, 0.055, zt), m_steel)
+
+          for ly in (-22, -8, 6, 20):
+              for sx in (-5.4, 5.4):
+                  part('cyl', f"Pole_{sx}_{ly}", (sx, ly, 2.4), (0.10, 0.10, 4.8), m_steel)
+                  part('sphere', f"Bulb_{sx}_{ly}", (sx - (0.5 if sx>0 else -0.5), ly, 4.7), (0.28, 0.28, 0.16), m_lamp_w)
+
+          # Crisp Indonesian ruko buildings with 3x2 grid windows
+          for by, bh, sx in ((-24, 7.6, -10.5), (-10, 9.0, -11.0), (8, 6.8, -10.5), (-22, 8.2, 10.5), (-6, 7.0, 11.0), (12, 8.5, 10.5)):
+              part('cube', f"Bldg_{sx}_{by}", (sx, by, bh*0.5), (6.0, 9.5, bh), m_bldg, bevel=0.015)
+              fx = sx + (3.02 if sx < 0 else -3.02)
+              for wz in (2.2, 4.8):
+                  if wz < bh - 1.0:
+                      for wy_off in (-2.4, 0.0, 2.4):
+                          wm = m_win if (int(by + wz + wy_off) % 3 != 0) else m_win_off
+                          part('cube', f"Win_{sx}_{by}_{wz}_{wy_off}", (fx, by + wy_off, wz), (0.06, 1.4, 1.25), wm)
+          for ty, sx in ((2, -7.8), (16, -8.2), (4, 7.8), (18, 8.2)):
+              part('cyl', f"Tr_{sx}_{ty}", (sx, ty, 1.6), (0.34, 0.34, 3.2), m_tree_t)
+              part('sphere', f"Lf1_{sx}_{ty}", (sx, ty, 3.8), (2.4, 2.4, 2.1), m_leaf)
+              part('sphere', f"Lf2_{sx}_{ty}", (sx+0.6, ty-0.5, 4.2), (1.7, 1.7, 1.5), m_leaf)
+
+          # Characters oriented so their faces (-Y local) show clearly in 3/4 front cameras!
+          nano = build_char("NANO", -1.45, 0.4, m_nano, m_jeans, m_shoe_w, yaw=-0.25, brow_tilt=-0.12)
+          rizky = build_char("RIZKY", 1.45, 0.4, m_rizky, m_jeans, m_shoe_b, yaw=0.35, brow_tilt=-0.22)
+          bima = build_char("BIMA", -2.55, 1.9, m_bima, m_jeans, m_shoe_w, yaw=-0.18, brow_tilt=0.18)
+          arif = build_char("PAKARIF", -0.85, -4.4, m_pol_top, m_pol_bot, m_shoe_b, yaw=math.pi + 0.30, police=True, brow_tilt=-0.18)
+          bike_n = build_bike("NANO", -2.6, -1.6, m_bike_b, yaw=0.12)
+          bike_r = build_bike("RIZKY", 2.6, -1.5, m_bike_r, yaw=-0.12)
+          pcar = build_police_car(1.15, -9.2, yaw=0.06)
+
+          def add_light(name, kind, loc, color, energy, size=1.0, rot=(0,0,0)):
+              ld = bpy.data.lights.new(name, kind)
+              ld.color = color
+              ld.energy = energy
+              if kind == 'AREA': ld.size = size
+              lo = bpy.data.objects.new(name, ld)
+              lo.location = loc
+              lo.rotation_euler = rot
+              bpy.context.scene.collection.objects.link(lo)
+              return lo
+
+          l_key = add_light("Key", 'AREA', (-3.2, -5.8, 5.2), (1.0, 0.86, 0.68), 1400, size=4.5)
+          l_rim = add_light("Rim", 'AREA', (3.2, 5.2, 4.8), (0.45, 0.68, 1.0), 800, size=3.5)
+          l_red = add_light("SirenR", 'POINT', (-0.1, -8.5, 2.2), (1.0, 0.12, 0.08), 0)
+          l_blu = add_light("SirenB", 'POINT', (2.3, -8.5, 2.2), (0.12, 0.35, 1.0), 0)
+          l_sun = add_light("Sun", 'SUN', (0, 0, 10), (1.0, 0.80, 0.56), 0, rot=(1.22, 0.0, 0.55))
+
+          cam_data = bpy.data.cameras.new("Cam")
+          cam = bpy.data.objects.new("Cam", cam_data)
+          bpy.context.scene.collection.objects.link(cam)
+          scene.camera = cam
+
+          def aim(loc, target, lens=35, fstop=3.2):
+              cam.location = loc
+              cam.data.lens = lens
+              direction = Vector(target) - Vector(loc)
+              cam.rotation_euler = direction.to_track_quat('-Z', 'Y').to_euler()
+              cam.data.dof.use_dof = True
+              cam.data.dof.focus_distance = direction.length
+              cam.data.dof.aperture_fstop = fstop
+
+          shots = [
+              ("s01_malam_yang_salah", (0.0, -14.8, 4.6), (0.0, -1.5, 1.5), 26, 5.6, (0.06, 0.07, 0.16), (0.015, 0.02, 0.06), 0.55, 250, 1300, 0),
+              ("s02_tantangan", (0.0, -4.6, 1.52), (0.0, 0.5, 1.28), 34, 3.5, (0.06, 0.07, 0.16), (0.015, 0.02, 0.06), 0.55, 150, 1500, 0),
+              ("s03_balapan_dimulai", (-1.8, -5.2, 1.15), (0.0, -1.5, 0.85), 28, 3.2, (0.05, 0.06, 0.14), (0.015, 0.02, 0.05), 0.45, 350, 1200, 0),
+              ("s04_sirene_polisi", (-2.7, -4.2, 1.42), (1.05, -8.8, 1.05), 38, 3.2, (0.05, 0.06, 0.14), (0.015, 0.02, 0.05), 0.42, 2400, 650, 0),
+              ("s05_pengejaran", (0.2, -5.6, 1.95), (0.0, 0.8, 1.15), 28, 4.0, (0.05, 0.06, 0.14), (0.015, 0.02, 0.05), 0.42, 2600, 800, 0),
+              ("s06_akhir_balapan", (-2.2, -0.6, 1.50), (-0.85, -4.4, 1.32), 40, 2.8, (0.06, 0.07, 0.16), (0.015, 0.02, 0.06), 0.48, 1600, 1300, 0),
+              ("s07_pesan_terakhir", (-0.5, -4.8, 1.55), (-1.9, 1.0, 1.25), 34, 3.5, (1.0, 0.68, 0.42), (0.26, 0.46, 0.78), 0.95, 0, 1500, 3.2),
+          ]
+
+          out_files = []
+          for name, loc, tgt, lens, fstop, hcol, zcol, sstr, sir, key, sun_e in shots:
+              set_sky(hcol, zcol, sstr)
+              l_red.data.energy = sir
+              l_blu.data.energy = sir
+              l_key.data.energy = key
+              l_sun.data.energy = sun_e
+              aim(loc, tgt, lens, fstop)
+              fp = f"out_v31/{name}.png"
+              scene.render.filepath = fp
+              bpy.ops.render.render(write_still=True)
+              out_files.append((name, fp))
+
+          bpy.ops.wm.save_as_mainfile(filepath="out_v31/nano_balapan_terakhir_v31.blend")
+
+          tw, th = 270, 480
+          grid = Image.new("RGB", (tw * 4, th * 2), (14, 16, 22))
+          draw = ImageDraw.Draw(grid)
+          for i, (label, fp) in enumerate(out_files):
+              im = Image.open(fp).convert("RGB").resize((tw, th), Image.LANCZOS)
+              gx, gy = (i % 4) * tw, (i // 4) * th
+              grid.paste(im, (gx, gy))
+              draw.rectangle([gx, gy, gx + tw, gy + 24], fill=(0, 0, 0))
+              draw.text((gx + 6, gy + 6), label, fill=(255, 225, 90))
+          grid.save("out_v31/qa_balapan_v31_lookdev.jpg", quality=92)
+          print("DONE v3.1 lookdev")
+          EOF
+          python3 /tmp/build_v31.py
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nano-balapan-terakhir-v31-lookdev
+          path: out_v31/
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "balapan-v31-lookdev" -R "${{ github.repository }}" -y || true
+          gh release create "balapan-v31-lookdev" out_v31/* \
+            -R "${{ github.repository }}" \
+            --title "NANO: Balapan Terakhir v3.1 — Fixed Lookdev (720x1280)" \
+            --notes "Fixed center cables, cleared s03 camera, 3/4 front character faces & tighter shoulders, clean s06 foreground, crisp Indonesian ruko grid windows." \
+            --prerelease
