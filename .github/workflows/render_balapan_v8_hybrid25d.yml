@@ -29,7 +29,7 @@ jobs:
 
       - name: Install Blender 4.5 & deps
         run: |
-          pip install --quiet "bpy==4.5.*" pillow numpy requests
+          set -e; sudo apt-get update -qq; sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libice6 xz-utils curl; BLENDER_VER="4.5.0"; URL="https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz"; echo "Downloading $URL"; curl -fSL "$URL" -o /tmp/blender.tar.xz; sudo mkdir -p /opt/blender; sudo tar -xf /tmp/blender.tar.xz -C /opt/blender --strip-components=1; rm -f /tmp/blender.tar.xz; sudo ln -sf /opt/blender/blender /usr/local/bin/blender; ls -la /usr/local/bin/blender /opt/blender; which blender; blender --version; pip install --quiet pillow numpy requests
 
       - name: Download CC0 PBR textures & HDRIs (Poly Haven)
         run: |
@@ -622,8 +622,8 @@ jobs:
               bpy.ops.render.render(write_still=True)
               print(f"Rendered {out_path}")
           EOF
-          echo "Running render_v8.py with pip bpy==4.5.*"
-          python3 render_v8.py
+          if [ ! -x /usr/local/bin/blender ]; then echo "ERROR: /usr/local/bin/blender not found or not executable!" >&2; exit 1; fi; echo "Using Blender: /usr/local/bin/blender"
+          /usr/local/bin/blender --background --python render_v8.py
 
       - name: Auto-QC & copy to qa/
         run: |
