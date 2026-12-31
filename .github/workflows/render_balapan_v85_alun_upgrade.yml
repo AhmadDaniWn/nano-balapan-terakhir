@@ -59,7 +59,7 @@ jobs:
 
       - name: Extract v8.4 base scripts & apply v8.5 Alun-Alun Lumajang Upgrade
         run: |
-          python3 - << 'EOF'
+          cat << 'PATCHEOF' > patch_v85.py
           import re, textwrap
 
           src_yml = open(".github/workflows/render_balapan_v84_heading_fix.yml", encoding="utf-8").read()
@@ -69,304 +69,281 @@ jobs:
               assert m, f"Could not extract {filename} from v8.4 workflow"
               return textwrap.dedent(m.group(1)).lstrip("\n")
 
-          gen_code = extract_heredoc("gen_assets_v82.py")
-          open("gen_assets_v82.py", "w", encoding="utf-8").write(gen_code)
-
+          open("gen_assets_v82.py", "w", encoding="utf-8").write(extract_heredoc("gen_assets_v82.py"))
           r_code = extract_heredoc("render_v82.py")
 
           # 1. Replace SignAlun sprite + adjust SignAlunUtara position/size in s07
-          old_signs = '''    # Raised ALUN ALUN LUMAJANG sign (clear above character heads!) + JL. JEND. S. PARMAN
-    make_sprite("SignAlun", "sprites/sign_alun_alun.png", (0.0, 56.0, 2.65), height=1.55, yaw_deg=0, emit_str=0.18 if is_sunrise else 0.35)
-    make_sprite("SignYamin", "sprites/sign_yamin.png", (-2.6, 8.8, 3.35), height=0.50, yaw_deg=0, emit_str=0.18 if is_sunrise else 0.50)
+          s_start = r_code.index("# Raised ALUN ALUN LUMAJANG sign")
+          s_end = r_code.index("# Telkom Lumajang")
+          new_signs = textwrap.indent(textwrap.dedent("""\
+          # v8.5: JL. JEND. S. PARMAN kept intact (hidden inside tight s03/s05/s06 framing below)
+          make_sprite("SignYamin", "sprites/sign_yamin.png", (-4.8, 8.8, 3.05), height=0.42, yaw_deg=0, emit_str=0.18 if is_sunrise else 0.45)
 
-    make_sprite("SignAlunUtara", "sprites/sign_alun_utara.png", (2.2, 48.0, 3.55), height=0.46, yaw_deg=0, emit_str=0.18 if is_sunrise else 0.50)'''
-          assert old_signs in r_code, "old_signs block not found"
-          new_signs = '''    # v8.5: JL. JEND. S. PARMAN kept intact (hidden inside tight s03/s05/s06 framing below)
-    make_sprite("SignYamin", "sprites/sign_yamin.png", (-4.8, 8.8, 3.05), height=0.42, yaw_deg=0, emit_str=0.18 if is_sunrise else 0.45)
+          # v8.5: JL. ALUN-ALUN UTARA shifted cleanly to right side & scaled down so it never covers monument
+          mp_sign = make_mat("SignPole", (0.24, 0.26, 0.28, 1), rough=0.45, metal=0.65)
+          bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.045, depth=2.35, location=(5.3, 48.5, 1.175))
+          bpy.context.active_object.data.materials.append(mp_sign)
+          make_sprite("SignAlunUtara", "sprites/sign_alun_utara.png", (5.3, 48.45, 2.28), height=0.34, yaw_deg=-8, emit_str=0.18 if is_sunrise else 0.45)
 
-    # v8.5: JL. ALUN-ALUN UTARA shifted cleanly to right side & scaled down so it never covers monument
-    mp_sign = make_mat("SignPole", (0.24, 0.26, 0.28, 1), rough=0.45, metal=0.65)
-    bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.045, depth=2.35, location=(5.3, 48.5, 1.175))
-    bpy.context.active_object.data.materials.append(mp_sign)
-    make_sprite("SignAlunUtara", "sprites/sign_alun_utara.png", (5.3, 48.45, 2.28), height=0.34, yaw_deg=-8, emit_str=0.18 if is_sunrise else 0.45)
+          # v8.5: MONUMEN "ALUN ALUN LUMAJANG" & TAMAN DEPAN
+          def make_diamond_stone_mat(name):
+              m = bpy.data.materials.new(name)
+              m.use_nodes = True
+              nt = m.node_tree
+              b = nt.nodes.get("Principled BSDF")
+              tc = nt.nodes.new("ShaderNodeTexCoord")
+              mp = nt.nodes.new("ShaderNodeMapping")
+              mp.inputs["Rotation"].default_value = (0.0, math.radians(45), 0.0)
+              mp.inputs["Scale"].default_value = (3.4, 3.4, 3.4)
+              chk = nt.nodes.new("ShaderNodeTexChecker")
+              chk.inputs["Scale"].default_value = 6.0
+              chk.inputs["Color1"].default_value = (0.93, 0.92, 0.89, 1.0)
+              chk.inputs["Color2"].default_value = (0.76, 0.74, 0.70, 1.0)
+              wv = nt.nodes.new("ShaderNodeTexWave")
+              wv.wave_type = "BANDS"
+              wv.bands_direction = "DIAGONAL"
+              wv.inputs["Scale"].default_value = 12.0
+              wv.inputs["Distortion"].default_value = 0.2
+              bump = nt.nodes.new("ShaderNodeBump")
+              bump.inputs["Strength"].default_value = 0.42
+              bump.inputs["Distance"].default_value = 0.04
+              nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+              nt.links.new(mp.outputs["Vector"], chk.inputs["Vector"])
+              nt.links.new(mp.outputs["Vector"], wv.inputs["Vector"])
+              nt.links.new(chk.outputs["Color"], b.inputs["Base Color"])
+              nt.links.new(wv.outputs["Fac"], bump.inputs["Height"])
+              nt.links.new(bump.outputs["Normal"], b.inputs["Normal"])
+              b.inputs["Roughness"].default_value = 0.68
+              return m
 
-    # v8.5: MONUMEN "ALUN ALUN LUMAJANG" & TAMAN DEPAN
-    def make_diamond_stone_mat(name):
-        m = bpy.data.materials.new(name)
-        m.use_nodes = True
-        nt = m.node_tree
-        b = nt.nodes.get("Principled BSDF")
-        tc = nt.nodes.new("ShaderNodeTexCoord")
-        mp = nt.nodes.new("ShaderNodeMapping")
-        mp.inputs["Rotation"].default_value = (0.0, math.radians(45), 0.0)
-        mp.inputs["Scale"].default_value = (3.4, 3.4, 3.4)
-        chk = nt.nodes.new("ShaderNodeTexChecker")
-        chk.inputs["Scale"].default_value = 6.0
-        chk.inputs["Color1"].default_value = (0.93, 0.92, 0.89, 1.0)
-        chk.inputs["Color2"].default_value = (0.76, 0.74, 0.70, 1.0)
-        wv = nt.nodes.new("ShaderNodeTexWave")
-        wv.wave_type = "BANDS"
-        wv.bands_direction = "DIAGONAL"
-        wv.inputs["Scale"].default_value = 12.0
-        wv.inputs["Distortion"].default_value = 0.2
-        bump = nt.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = 0.42
-        bump.inputs["Distance"].default_value = 0.04
-        nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
-        nt.links.new(mp.outputs["Vector"], chk.inputs["Vector"])
-        nt.links.new(mp.outputs["Vector"], wv.inputs["Vector"])
-        nt.links.new(chk.outputs["Color"], b.inputs["Base Color"])
-        nt.links.new(wv.outputs["Fac"], bump.inputs["Height"])
-        nt.links.new(bump.outputs["Normal"], b.inputs["Normal"])
-        b.inputs["Roughness"].default_value = 0.68
-        return m
+          def make_bevel_text(name, body, loc, size, extrude, bevel_d, mat, rot_deg=(90, 0, 0)):
+              bpy.ops.object.text_add(location=loc, rotation=tuple(math.radians(a) for a in rot_deg))
+              t = bpy.context.active_object
+              t.name = name
+              t.data.body = body
+              t.data.align_x = "CENTER"
+              t.data.align_y = "BOTTOM"
+              t.data.size = size
+              t.data.extrude = extrude
+              t.data.bevel_depth = bevel_d
+              t.data.bevel_resolution = 3
+              t.data.space_character = 1.04
+              t.data.materials.append(mat)
+              return t
 
-    def make_bevel_text(name, body, loc, size, extrude, bevel_d, mat, rot_deg=(90, 0, 0)):
-        bpy.ops.object.text_add(location=loc, rotation=tuple(math.radians(a) for a in rot_deg))
-        t = bpy.context.active_object
-        t.name = name
-        t.data.body = body
-        t.data.align_x = "CENTER"
-        t.data.align_y = "BOTTOM"
-        t.data.size = size
-        t.data.extrude = extrude
-        t.data.bevel_depth = bevel_d
-        t.data.bevel_resolution = 3
-        t.data.space_character = 1.04
-        t.data.materials.append(mat)
-        return t
+          m_plinth = make_diamond_stone_mat("AlunDiamondStone")
+          m_plinth_cap = make_mat("AlunCapWhite", (0.95, 0.94, 0.91, 1), rough=0.52)
+          m_letter = make_mat("AlunLetterWhite", (0.98, 0.98, 0.98, 1), rough=0.22, coat=0.35, emit=(0.95, 0.95, 0.92, 1) if is_sunrise else (0.98, 0.98, 0.96, 1), emit_str=0.06 if is_sunrise else 0.30)
+          m_relief = make_mat("AlunDiamondRelief", (0.86, 0.85, 0.81, 1), rough=0.58)
+          m_curb_w = make_mat("KansteenWhite", (0.94, 0.94, 0.92, 1), rough=0.62)
+          m_curb_b = make_mat("KansteenBlack", (0.07, 0.07, 0.08, 1), rough=0.68)
+          m_shrub_g = make_mat("ShrubGreen", (0.14, 0.38, 0.11, 1), rough=0.78)
+          m_shrub_y = make_mat("ShrubYellow", (0.88, 0.76, 0.12, 1), rough=0.64)
 
-    m_plinth = make_diamond_stone_mat("AlunDiamondStone")
-    m_plinth_cap = make_mat("AlunCapWhite", (0.95, 0.94, 0.91, 1), rough=0.52)
-    m_letter = make_mat("AlunLetterWhite", (0.98, 0.98, 0.98, 1), rough=0.22, coat=0.35, emit=(0.95, 0.95, 0.92, 1) if is_sunrise else (0.98, 0.98, 0.96, 1), emit_str=0.06 if is_sunrise else 0.30)
-    m_relief = make_mat("AlunDiamondRelief", (0.86, 0.85, 0.81, 1), rough=0.58)
-    m_curb_w = make_mat("KansteenWhite", (0.94, 0.94, 0.92, 1), rough=0.62)
-    m_curb_b = make_mat("KansteenBlack", (0.07, 0.07, 0.08, 1), rough=0.68)
-    m_shrub_g = make_mat("ShrubGreen", (0.14, 0.38, 0.11, 1), rough=0.78)
-    m_shrub_y = make_mat("ShrubYellow", (0.88, 0.76, 0.12, 1), rough=0.64)
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 56.2, 0.42))
+          p_base = bpy.context.active_object; p_base.scale = (13.4, 3.0, 0.84); p_base.data.materials.append(m_plinth)
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 56.3, 1.38))
+          p_mid = bpy.context.active_object; p_mid.scale = (11.6, 2.2, 1.15); p_mid.data.materials.append(m_plinth)
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 56.3, 2.02))
+          p_cap = bpy.context.active_object; p_cap.scale = (12.0, 2.45, 0.16); p_cap.data.materials.append(m_plinth_cap)
 
-    # Lower tiered white stone plinth base + upper terrace wall with diamond motif
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 56.2, 0.42))
-    p_base = bpy.context.active_object; p_base.scale = (13.4, 3.0, 0.84); p_base.data.materials.append(m_plinth)
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 56.3, 1.38))
-    p_mid = bpy.context.active_object; p_mid.scale = (11.6, 2.2, 1.15); p_mid.data.materials.append(m_plinth)
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 56.3, 2.02))
-    p_cap = bpy.context.active_object; p_cap.scale = (12.0, 2.45, 0.16); p_cap.data.materials.append(m_plinth_cap)
+          for ix in range(-10, 11):
+              for iz in (0.98, 1.48):
+                  bpy.ops.mesh.primitive_cube_add(size=0.38, location=(ix * 0.54, 55.16, iz), rotation=(0, math.radians(45), 0))
+                  dm = bpy.context.active_object; dm.scale = (0.82, 0.22, 0.82); dm.data.materials.append(m_relief)
 
-    # 3D raised diamond relief tiles across front wall of plinth
-    for ix in range(-10, 11):
-        for iz in (0.98, 1.48):
-            bpy.ops.mesh.primitive_cube_add(size=0.38, location=(ix * 0.54, 55.16, iz), rotation=(0, math.radians(45), 0))
-            dm = bpy.context.active_object; dm.scale = (0.82, 0.22, 0.82); dm.data.materials.append(m_relief)
+          make_bevel_text("AlunText3D", "ALUN ALUN LUMAJANG", (0.0, 55.85, 2.12), size=0.98, extrude=0.22, bevel_d=0.032, mat=m_letter)
 
-    # Thick, clean, smooth-beveled 3D white letters "ALUN ALUN LUMAJANG"
-    make_bevel_text("AlunText3D", "ALUN ALUN LUMAJANG", (0.0, 55.85, 2.12), size=0.98, extrude=0.22, bevel_d=0.032, mat=m_letter)
+          rng_s = random.Random(85)
+          for sx_i in range(-19, 20):
+              sx = sx_i * 0.30
+              bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=rng_s.uniform(0.24, 0.34), location=(sx, 54.95 + rng_s.uniform(-0.18, 0.18), 0.72 + rng_s.uniform(-0.06, 0.14)))
+              sh = bpy.context.active_object; sh.scale = (1.15, 0.9, 0.78); bpy.ops.object.shade_smooth(); sh.data.materials.append(m_shrub_g)
+              if sx_i % 2 == 0:
+                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rng_s.uniform(0.11, 0.16), location=(sx + rng_s.uniform(-0.08, 0.08), 54.78, 0.86 + rng_s.uniform(0.0, 0.10)))
+                  fl = bpy.context.active_object; bpy.ops.object.shade_smooth(); fl.data.materials.append(m_shrub_y)
 
-    # Lush green-yellow flower shrubs along base of letters
-    rng_s = random.Random(85)
-    for sx_i in range(-19, 20):
-        sx = sx_i * 0.30
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=rng_s.uniform(0.24, 0.34), location=(sx, 54.95 + rng_s.uniform(-0.18, 0.18), 0.72 + rng_s.uniform(-0.06, 0.14)))
-        sh = bpy.context.active_object; sh.scale = (1.15, 0.9, 0.78); bpy.ops.object.shade_smooth(); sh.data.materials.append(m_shrub_g)
-        if sx_i % 2 == 0:
-            bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1, radius=rng_s.uniform(0.11, 0.16), location=(sx + rng_s.uniform(-0.08, 0.08), 54.78, 0.86 + rng_s.uniform(0.0, 0.10)))
-            fl = bpy.context.active_object; bpy.ops.object.shade_smooth(); fl.data.materials.append(m_shrub_y)
-
-    # Curved neat black-and-white striped kansteen/curb along road edge in front of monument
-    n_curb = 26
-    for i in range(n_curb):
-        ang = math.radians(-68 + i * (136.0 / (n_curb - 1)))
-        cx = math.sin(ang) * 9.8
-        cy = 58.6 - math.cos(ang) * 5.8
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(cx, cy, 0.18), rotation=(0, 0, -ang))
-        cb = bpy.context.active_object; cb.scale = (0.86, 0.34, 0.36)
-        cb.data.materials.append(m_curb_w if i % 2 == 0 else m_curb_b)'''
-          r_code = r_code.replace(old_signs, new_signs, 1)
+          n_curb = 26
+          for i in range(n_curb):
+              ang = math.radians(-68 + i * (136.0 / (n_curb - 1)))
+              cx = math.sin(ang) * 9.8
+              cy = 58.6 - math.cos(ang) * 5.8
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(cx, cy, 0.18), rotation=(0, 0, -ang))
+              cb = bpy.context.active_object; cb.scale = (0.86, 0.34, 0.36)
+              cb.data.materials.append(m_curb_w if i % 2 == 0 else m_curb_b)
+          """), "    ") + "\n    "
+          r_code = r_code[:s_start] + new_signs.lstrip() + r_code[s_end:]
 
           # 2. Replace Masjid Agung KH. Anas Mahfudz + Pendopo Arya Wiraraja + Trees with v8.5 accurate versions
           m_start = r_code.index("# Masjid Agung KH. Anas Mahfudz")
           m_end = r_code.index("# REAL CONICAL MOUNT SEMERU")
-          new_alun_buildings = '''# v8.5: MASJID AGUNG KH. ANAS MAHFUDZ (kiri/barat Alun-Alun)
-    m_mw = make_mat("MasjidWallCream", (0.94, 0.91, 0.83, 1), rough=0.68)
-    m_mw_dark = make_mat("MasjidArchShade", (0.14, 0.13, 0.11, 1), rough=0.88)
-    m_mteal = make_mat("MasjidTealGloss", (0.04, 0.56, 0.62, 1), rough=0.14, metal=0.22, coat=0.95, coat_rough=0.05)
-    m_mrib = make_mat("MasjidWhiteRib", (0.96, 0.97, 0.97, 1), rough=0.26, coat=0.4)
-    m_mroof = make_mat("MasjidLimasanRoof", (0.36, 0.17, 0.09, 1), rough=0.72)
+          new_alun_buildings = textwrap.indent(textwrap.dedent("""\
+          # v8.5: MASJID AGUNG KH. ANAS MAHFUDZ (kiri/barat Alun-Alun)
+          m_mw = make_mat("MasjidWallCream", (0.94, 0.91, 0.83, 1), rough=0.68)
+          m_mw_dark = make_mat("MasjidArchShade", (0.14, 0.13, 0.11, 1), rough=0.88)
+          m_mteal = make_mat("MasjidTealGloss", (0.04, 0.56, 0.62, 1), rough=0.14, metal=0.22, coat=0.95, coat_rough=0.05)
+          m_mrib = make_mat("MasjidWhiteRib", (0.96, 0.97, 0.97, 1), rough=0.26, coat=0.4)
+          m_mroof = make_mat("MasjidLimasanRoof", (0.36, 0.17, 0.09, 1), rough=0.72)
 
-    mx, my = -10.8, 72.0
-    # Lower prayer hall body
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(mx, my, 3.2))
-    mb = bpy.context.active_object; mb.scale = (11.2, 10.6, 6.4); mb.data.materials.append(m_mw)
+          mx, my = -10.8, 72.0
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(mx, my, 3.2))
+          mb = bpy.context.active_object; mb.scale = (11.2, 10.6, 6.4); mb.data.materials.append(m_mw)
 
-    # Cream-white arcade arches along front lower facade (-Y face)
-    for ax in (-4.4, -2.2, 0.0, 2.2, 4.4):
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(mx + ax, my - 5.32, 1.8))
-        arch_d = bpy.context.active_object; arch_d.scale = (1.45, 0.14, 3.2); arch_d.data.materials.append(m_mw_dark)
-        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.72, depth=0.16, location=(mx + ax, my - 5.32, 3.4), rotation=(math.radians(90), 0, 0))
-        arch_top = bpy.context.active_object; arch_top.data.materials.append(m_mw_dark)
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(mx + ax + 1.1 if ax < 4.4 else mx + ax - 1.1, my - 5.42, 2.2))
-        pil = bpy.context.active_object; pil.scale = (0.38, 0.30, 4.4); pil.data.materials.append(m_mw)
+          for ax in (-4.4, -2.2, 0.0, 2.2, 4.4):
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(mx + ax, my - 5.32, 1.8))
+              arch_d = bpy.context.active_object; arch_d.scale = (1.45, 0.14, 3.2); arch_d.data.materials.append(m_mw_dark)
+              bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.72, depth=0.16, location=(mx + ax, my - 5.32, 3.4), rotation=(math.radians(90), 0, 0))
+              arch_top = bpy.context.active_object; arch_top.data.materials.append(m_mw_dark)
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=(mx + ax + 1.1 if ax < 4.4 else mx + ax - 1.1, my - 5.42, 2.2))
+              pil = bpy.context.active_object; pil.scale = (0.38, 0.30, 4.4); pil.data.materials.append(m_mw)
 
-    # Brown tiled hipped/limasan lower roof
-    bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=8.6, radius2=4.0, depth=2.8, location=(mx, my, 7.6), rotation=(0, 0, math.radians(45)))
-    m_lim = bpy.context.active_object; m_lim.scale = (1.12, 1.02, 1.0); m_lim.data.materials.append(m_mroof)
+          bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=8.6, radius2=4.0, depth=2.8, location=(mx, my, 7.6), rotation=(0, 0, math.radians(45)))
+          m_lim = bpy.context.active_object; m_lim.scale = (1.12, 1.02, 1.0); m_lim.data.materials.append(m_mroof)
 
-    # Glossy turquoise-teal main dome with vertical curved white ribs
-    dome_z = 9.0
-    dome_r = 3.65
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=20, radius=dome_r, location=(mx, my, dome_z))
-    md = bpy.context.active_object; md.scale = (1.0, 1.0, 0.94); bpy.ops.object.shade_smooth(); md.data.materials.append(m_mteal)
-    for ri in range(16):
-        az = math.radians(ri * (360.0 / 16))
-        bpy.ops.mesh.primitive_torus_add(major_radius=dome_r * 1.01, minor_radius=0.075, major_segments=28, minor_segments=8, location=(mx, my, dome_z), rotation=(math.radians(90), 0, az))
-        rib = bpy.context.active_object; rib.scale = (1.0, 1.0, 0.94); bpy.ops.object.shade_smooth(); rib.data.materials.append(m_mrib)
-    # Dome finial spire
-    bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.08, depth=2.0, location=(mx, my, dome_z + dome_r * 0.94 + 0.9))
-    bpy.context.active_object.data.materials.append(m_mrib)
+          dome_z = 9.0
+          dome_r = 3.65
+          bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=20, radius=dome_r, location=(mx, my, dome_z))
+          md = bpy.context.active_object; md.scale = (1.0, 1.0, 0.94); bpy.ops.object.shade_smooth(); md.data.materials.append(m_mteal)
+          for ri in range(16):
+              az = math.radians(ri * (360.0 / 16))
+              bpy.ops.mesh.primitive_torus_add(major_radius=dome_r * 1.01, minor_radius=0.075, major_segments=28, minor_segments=8, location=(mx, my, dome_z), rotation=(math.radians(90), 0, az))
+              rib = bpy.context.active_object; rib.scale = (1.0, 1.0, 0.94); bpy.ops.object.shade_smooth(); rib.data.materials.append(m_mrib)
+          bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.08, depth=2.0, location=(mx, my, dome_z + dome_r * 0.94 + 0.9))
+          bpy.context.active_object.data.materials.append(m_mrib)
 
-    # 2 tall slender turquoise-teal minarets with tiered white-turquoise balcony rings
-    def build_minaret(tx, ty, h_total=19.0):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.72, depth=h_total, location=(tx, ty, h_total * 0.5))
-        sh = bpy.context.active_object; bpy.ops.object.shade_smooth(); sh.data.materials.append(m_mteal)
-        for rz, rr, mat_r in ((h_total*0.42, 1.12, m_mrib), (h_total*0.44, 1.02, m_mteal), (h_total*0.66, 1.05, m_mrib), (h_total*0.68, 0.95, m_mteal), (h_total*0.86, 0.96, m_mrib), (h_total*0.88, 0.86, m_mteal)):
-            bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=rr, depth=0.38, location=(tx, ty, rz))
-            rg = bpy.context.active_object; bpy.ops.object.shade_smooth(); rg.data.materials.append(mat_r)
-        bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.76, radius2=0.05, depth=2.9, location=(tx, ty, h_total + 1.45))
-        sp = bpy.context.active_object; bpy.ops.object.shade_smooth(); sp.data.materials.append(m_mteal)
+          def build_minaret(tx, ty, h_total=19.0):
+              bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.72, depth=h_total, location=(tx, ty, h_total * 0.5))
+              sh = bpy.context.active_object; bpy.ops.object.shade_smooth(); sh.data.materials.append(m_mteal)
+              for rz, rr, mat_r in ((h_total*0.42, 1.12, m_mrib), (h_total*0.44, 1.02, m_mteal), (h_total*0.66, 1.05, m_mrib), (h_total*0.68, 0.95, m_mteal), (h_total*0.86, 0.96, m_mrib), (h_total*0.88, 0.86, m_mteal)):
+                  bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=rr, depth=0.38, location=(tx, ty, rz))
+                  rg = bpy.context.active_object; bpy.ops.object.shade_smooth(); rg.data.materials.append(mat_r)
+              bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=0.76, radius2=0.05, depth=2.9, location=(tx, ty, h_total + 1.45))
+              sp = bpy.context.active_object; bpy.ops.object.shade_smooth(); sp.data.materials.append(m_mteal)
 
-    build_minaret(-5.2, 66.4, 19.2)   # Main minaret front/right of dome
-    build_minaret(-16.2, 69.2, 17.6)  # Companion minaret farther left
+          build_minaret(-5.2, 66.4, 19.2)
+          build_minaret(-16.2, 69.2, 17.6)
 
-    # 2 palm trees in front of Masjid Agung
-    def build_palm(px, py, h=8.2):
-        m_ptr = make_mat("PalmTrunk", (0.36, 0.28, 0.20, 1), rough=0.88)
-        m_plf = make_mat("PalmLeaf", (0.14, 0.42, 0.14, 1), rough=0.68)
-        bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.22, depth=h, location=(px, py, h * 0.5))
-        pt = bpy.context.active_object; bpy.ops.object.shade_smooth(); pt.data.materials.append(m_ptr)
-        for fi in range(8):
-            az = math.radians(fi * 45)
-            fx = px + math.cos(az) * 1.65
-            fy = py + math.sin(az) * 1.65
-            bpy.ops.mesh.primitive_cube_add(size=1.0, location=(fx, fy, h + 0.15), rotation=(0, math.radians(24), az))
-            fr = bpy.context.active_object; fr.scale = (3.4, 0.52, 0.08); fr.data.materials.append(m_plf)
+          def build_palm(px, py, h=8.2):
+              m_ptr = make_mat("PalmTrunk", (0.36, 0.28, 0.20, 1), rough=0.88)
+              m_plf = make_mat("PalmLeaf", (0.14, 0.42, 0.14, 1), rough=0.68)
+              bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.22, depth=h, location=(px, py, h * 0.5))
+              pt = bpy.context.active_object; bpy.ops.object.shade_smooth(); pt.data.materials.append(m_ptr)
+              for fi in range(8):
+                  az = math.radians(fi * 45)
+                  fx = px + math.cos(az) * 1.65
+                  fy = py + math.sin(az) * 1.65
+                  bpy.ops.mesh.primitive_cube_add(size=1.0, location=(fx, fy, h + 0.15), rotation=(0, math.radians(24), az))
+                  fr = bpy.context.active_object; fr.scale = (3.4, 0.52, 0.08); fr.data.materials.append(m_plf)
 
-    build_palm(-6.8, 61.8, 8.4)
-    build_palm(-12.4, 61.2, 7.6)
+          build_palm(-6.8, 61.8, 8.4)
+          build_palm(-12.4, 61.2, 7.6)
 
-    # v8.5: PENDOPO ARYA WIRARAJA (kanan/selatan Alun-Alun)
-    px, py = 9.8, 73.5
-    m_pw = make_mat("PendopoWall", (0.95, 0.93, 0.89, 1), rough=0.65)
-    m_pr = make_mat("PendopoJogloRoof", (0.38, 0.12, 0.08, 1), rough=0.72)
-    m_pt_w = make_mat("PendopoTextWhite", (0.98, 0.98, 0.98, 1), rough=0.24, emit=(0.98, 0.98, 0.96, 1), emit_str=0.08 if is_sunrise else 0.34)
-    # Hall base & cream veranda pillars
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(px, py, 2.15))
-    pb = bpy.context.active_object; pb.scale = (16.4, 10.6, 4.3); pb.data.materials.append(m_pw)
-    for ox in (-7.2, -4.8, -2.4, 0.0, 2.4, 4.8, 7.2):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.22, depth=4.4, location=(px + ox, py - 5.4, 2.2))
-        bpy.context.active_object.data.materials.append(m_pw)
-    # Wide 3-tier dark reddish-brown joglo/limasan roof
-    bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=14.6, radius2=7.2, depth=2.6, location=(px, py, 5.5), rotation=(0, 0, math.radians(45)))
-    pr1 = bpy.context.active_object; pr1.scale = (1.18, 0.82, 1.0); pr1.data.materials.append(m_pr)
-    bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=8.0, radius2=3.6, depth=2.4, location=(px, py, 7.9), rotation=(0, 0, math.radians(45)))
-    pr2 = bpy.context.active_object; pr2.scale = (1.16, 0.80, 1.0); pr2.data.materials.append(m_pr)
-    bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=4.2, radius2=0.35, depth=3.6, location=(px, py, 10.7), rotation=(0, 0, math.radians(45)))
-    pr3 = bpy.context.active_object; pr3.scale = (1.14, 0.78, 1.0); pr3.data.materials.append(m_pr)
+          # v8.5: PENDOPO ARYA WIRARAJA (kanan/selatan Alun-Alun)
+          px, py = 9.8, 73.5
+          m_pw = make_mat("PendopoWall", (0.95, 0.93, 0.89, 1), rough=0.65)
+          m_pr = make_mat("PendopoJogloRoof", (0.38, 0.12, 0.08, 1), rough=0.72)
+          m_pt_w = make_mat("PendopoTextWhite", (0.98, 0.98, 0.98, 1), rough=0.24, emit=(0.98, 0.98, 0.96, 1), emit_str=0.08 if is_sunrise else 0.34)
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(px, py, 2.15))
+          pb = bpy.context.active_object; pb.scale = (16.4, 10.6, 4.3); pb.data.materials.append(m_pw)
+          for ox in (-7.2, -4.8, -2.4, 0.0, 2.4, 4.8, 7.2):
+              bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.22, depth=4.4, location=(px + ox, py - 5.4, 2.2))
+              bpy.context.active_object.data.materials.append(m_pw)
+          bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=14.6, radius2=7.2, depth=2.6, location=(px, py, 5.5), rotation=(0, 0, math.radians(45)))
+          pr1 = bpy.context.active_object; pr1.scale = (1.18, 0.82, 1.0); pr1.data.materials.append(m_pr)
+          bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=8.0, radius2=3.6, depth=2.4, location=(px, py, 7.9), rotation=(0, 0, math.radians(45)))
+          pr2 = bpy.context.active_object; pr2.scale = (1.16, 0.80, 1.0); pr2.data.materials.append(m_pr)
+          bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=4.2, radius2=0.35, depth=3.6, location=(px, py, 10.7), rotation=(0, 0, math.radians(45)))
+          pr3 = bpy.context.active_object; pr3.scale = (1.14, 0.78, 1.0); pr3.data.materials.append(m_pr)
 
-    # Green lawn with white diagonal stripe patterns in front of Pendopo
-    m_lawn = bpy.data.materials.new("PendopoStripedLawn")
-    m_lawn.use_nodes = True
-    nt_l = m_lawn.node_tree; bl = nt_l.nodes.get("Principled BSDF")
-    tc_l = nt_l.nodes.new("ShaderNodeTexCoord")
-    wv_l = nt_l.nodes.new("ShaderNodeTexWave")
-    wv_l.wave_type = "BANDS"; wv_l.bands_direction = "DIAGONAL"
-    wv_l.inputs["Scale"].default_value = 4.5
-    cr_l = nt_l.nodes.new("ShaderNodeValToRGB")
-    cr_l.color_ramp.elements[0].position = 0.72
-    cr_l.color_ramp.elements[0].color = (0.11, 0.42, 0.14, 1.0)
-    cr_l.color_ramp.elements[1].position = 0.80
-    cr_l.color_ramp.elements[1].color = (0.94, 0.96, 0.94, 1.0)
-    nt_l.links.new(tc_l.outputs["Object"], wv_l.inputs["Vector"])
-    nt_l.links.new(wv_l.outputs["Fac"], cr_l.inputs["Fac"])
-    nt_l.links.new(cr_l.outputs["Color"], bl.inputs["Base Color"])
-    bl.inputs["Roughness"].default_value = 0.82
-    bpy.ops.mesh.primitive_plane_add(size=1.0, location=(px, 64.2, 0.06))
-    lw = bpy.context.active_object; lw.scale = (14.5, 5.2, 1.0); lw.data.materials.append(m_lawn)
+          m_lawn = bpy.data.materials.new("PendopoStripedLawn")
+          m_lawn.use_nodes = True
+          nt_l = m_lawn.node_tree; bl = nt_l.nodes.get("Principled BSDF")
+          tc_l = nt_l.nodes.new("ShaderNodeTexCoord")
+          wv_l = nt_l.nodes.new("ShaderNodeTexWave")
+          wv_l.wave_type = "BANDS"; wv_l.bands_direction = "DIAGONAL"
+          wv_l.inputs["Scale"].default_value = 4.5
+          cr_l = nt_l.nodes.new("ShaderNodeValToRGB")
+          cr_l.color_ramp.elements[0].position = 0.72
+          cr_l.color_ramp.elements[0].color = (0.11, 0.42, 0.14, 1.0)
+          cr_l.color_ramp.elements[1].position = 0.80
+          cr_l.color_ramp.elements[1].color = (0.94, 0.96, 0.94, 1.0)
+          nt_l.links.new(tc_l.outputs["Object"], wv_l.inputs["Vector"])
+          nt_l.links.new(wv_l.outputs["Fac"], cr_l.inputs["Fac"])
+          nt_l.links.new(cr_l.outputs["Color"], bl.inputs["Base Color"])
+          bl.inputs["Roughness"].default_value = 0.82
+          bpy.ops.mesh.primitive_plane_add(size=1.0, location=(px, 64.2, 0.06))
+          lw = bpy.context.active_object; lw.scale = (14.5, 5.2, 1.0); lw.data.materials.append(m_lawn)
 
-    # Thin/neat 3D white letters "PENDOPO ARYA WIRARAJA"
-    make_bevel_text("PendopoText3D", "PENDOPO ARYA WIRARAJA", (px, 64.4, 0.55), size=0.62, extrude=0.08, bevel_d=0.015, mat=m_pt_w)
+          make_bevel_text("PendopoText3D", "PENDOPO ARYA WIRARAJA", (px, 64.4, 0.55), size=0.62, extrude=0.08, bevel_d=0.015, mat=m_pt_w)
 
-    # Red-and-White flagpole (Tiang Bendera Merah Putih) front right
-    m_fp = make_mat("FlagPole", (0.86, 0.88, 0.90, 1), rough=0.22, metal=0.92)
-    m_fred = make_mat("FlagRed", (0.86, 0.08, 0.08, 1), rough=0.72)
-    m_fwht = make_mat("FlagWhite", (0.96, 0.96, 0.96, 1), rough=0.72)
-    bpy.ops.mesh.primitive_cube_add(size=0.8, location=(15.4, 62.6, 0.35))
-    bpy.context.active_object.data.materials.append(m_plinth_cap)
-    bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.06, depth=10.5, location=(15.4, 62.6, 5.6))
-    bpy.context.active_object.data.materials.append(m_fp)
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(16.55, 62.6, 10.25))
-    fr_top = bpy.context.active_object; fr_top.scale = (2.2, 0.05, 0.72); fr_top.data.materials.append(m_fred)
-    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(16.55, 62.6, 9.53))
-    fr_bot = bpy.context.active_object; fr_bot.scale = (2.2, 0.05, 0.72); fr_bot.data.materials.append(m_fwht)
+          m_fp = make_mat("FlagPole", (0.86, 0.88, 0.90, 1), rough=0.22, metal=0.92)
+          m_fred = make_mat("FlagRed", (0.86, 0.08, 0.08, 1), rough=0.72)
+          m_fwht = make_mat("FlagWhite", (0.96, 0.96, 0.96, 1), rough=0.72)
+          bpy.ops.mesh.primitive_cube_add(size=0.8, location=(15.4, 62.6, 0.35))
+          bpy.context.active_object.data.materials.append(m_plinth_cap)
+          bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.06, depth=10.5, location=(15.4, 62.6, 5.6))
+          bpy.context.active_object.data.materials.append(m_fp)
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(16.55, 62.6, 10.25))
+          fr_top = bpy.context.active_object; fr_top.scale = (2.2, 0.05, 0.72); fr_top.data.materials.append(m_fred)
+          bpy.ops.mesh.primitive_cube_add(size=1.0, location=(16.55, 62.6, 9.53))
+          fr_bot = bpy.context.active_object; fr_bot.scale = (2.2, 0.05, 0.72); fr_bot.data.materials.append(m_fwht)
 
-    # v8.5: POHON LATAR ALUN-ALUN (HILANGKAN POHON BOLA/POLOS)
-    def make_foliage_mat(name, col_dark, col_light):
-        m = bpy.data.materials.new(name)
-        m.use_nodes = True
-        nt_f = m.node_tree; bf = nt_f.nodes.get("Principled BSDF")
-        tc_f = nt_f.nodes.new("ShaderNodeTexCoord")
-        ns_f = nt_f.nodes.new("ShaderNodeTexNoise")
-        ns_f.inputs["Scale"].default_value = 14.0; ns_f.inputs["Detail"].default_value = 8.0
-        cr_f = nt_f.nodes.new("ShaderNodeValToRGB")
-        cr_f.color_ramp.elements[0].color = col_dark
-        cr_f.color_ramp.elements[1].color = col_light
-        bm_f = nt_f.nodes.new("ShaderNodeBump")
-        bm_f.inputs["Strength"].default_value = 0.65
-        nt_f.links.new(tc_f.outputs["Object"], ns_f.inputs["Vector"])
-        nt_f.links.new(ns_f.outputs["Fac"], cr_f.inputs["Fac"])
-        nt_f.links.new(cr_f.outputs["Color"], bf.inputs["Base Color"])
-        nt_f.links.new(ns_f.outputs["Fac"], bm_f.inputs["Height"])
-        nt_f.links.new(bm_f.outputs["Normal"], bf.inputs["Normal"])
-        bf.inputs["Roughness"].default_value = 0.84
-        return m
+          # v8.5: POHON LATAR ALUN-ALUN (HILANGKAN POHON BOLA/POLOS)
+          def make_foliage_mat(name, col_dark, col_light):
+              m = bpy.data.materials.new(name)
+              m.use_nodes = True
+              nt_f = m.node_tree; bf = nt_f.nodes.get("Principled BSDF")
+              tc_f = nt_f.nodes.new("ShaderNodeTexCoord")
+              ns_f = nt_f.nodes.new("ShaderNodeTexNoise")
+              ns_f.inputs["Scale"].default_value = 14.0; ns_f.inputs["Detail"].default_value = 8.0
+              cr_f = nt_f.nodes.new("ShaderNodeValToRGB")
+              cr_f.color_ramp.elements[0].color = col_dark
+              cr_f.color_ramp.elements[1].color = col_light
+              bm_f = nt_f.nodes.new("ShaderNodeBump")
+              bm_f.inputs["Strength"].default_value = 0.65
+              nt_f.links.new(tc_f.outputs["Object"], ns_f.inputs["Vector"])
+              nt_f.links.new(ns_f.outputs["Fac"], cr_f.inputs["Fac"])
+              nt_f.links.new(cr_f.outputs["Color"], bf.inputs["Base Color"])
+              nt_f.links.new(ns_f.outputs["Fac"], bm_f.inputs["Height"])
+              nt_f.links.new(bm_f.outputs["Normal"], bf.inputs["Normal"])
+              bf.inputs["Roughness"].default_value = 0.84
+              return m
 
-    m_pine_tr = make_mat("PineTrunk", (0.20, 0.13, 0.08, 1), rough=0.92)
-    m_pine_lf = make_foliage_mat("PineNeedles", (0.04, 0.14, 0.05, 1), (0.09, 0.28, 0.10, 1))
-    m_ban_lf = make_foliage_mat("BanyanLeaves", (0.06, 0.20, 0.06, 1), (0.16, 0.36, 0.11, 1))
+          m_pine_tr = make_mat("PineTrunk", (0.20, 0.13, 0.08, 1), rough=0.92)
+          m_pine_lf = make_foliage_mat("PineNeedles", (0.04, 0.14, 0.05, 1), (0.09, 0.28, 0.10, 1))
+          m_ban_lf = make_foliage_mat("BanyanLeaves", (0.06, 0.20, 0.06, 1), (0.16, 0.36, 0.11, 1))
 
-    def build_pine_tree(tx, ty, h=11.0, r_base=1.85):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.22, depth=h * 0.42, location=(tx, ty, h * 0.21))
-        bpy.context.active_object.data.materials.append(m_pine_tr)
-        for ti in range(6):
-            frac = ti / 5.0
-            tz = h * (0.28 + frac * 0.66)
-            rr = r_base * (1.0 - frac * 0.72)
-            bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=rr, radius2=rr * 0.18, depth=h * 0.24, location=(tx, ty, tz))
-            cn = bpy.context.active_object; bpy.ops.object.shade_smooth(); cn.data.materials.append(m_pine_lf)
+          def build_pine_tree(tx, ty, h=11.0, r_base=1.85):
+              bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.22, depth=h * 0.42, location=(tx, ty, h * 0.21))
+              bpy.context.active_object.data.materials.append(m_pine_tr)
+              for ti in range(6):
+                  frac = ti / 5.0
+                  tz = h * (0.28 + frac * 0.66)
+                  rr = r_base * (1.0 - frac * 0.72)
+                  bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=rr, radius2=rr * 0.18, depth=h * 0.24, location=(tx, ty, tz))
+                  cn = bpy.context.active_object; bpy.ops.object.shade_smooth(); cn.data.materials.append(m_pine_lf)
 
-    def build_banyan_tree(tx, ty, sc=1.0):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.42 * sc, depth=3.8 * sc, location=(tx, ty, 1.9 * sc))
-        bpy.context.active_object.data.materials.append(m_pine_tr)
-        rng_t = random.Random(int(abs(tx * 100 + ty * 17)))
-        for ox, oy, oz, rr in ((0,0,4.8,2.1), (-1.6,0.4,4.4,1.6), (1.6,-0.3,4.5,1.6), (-0.8,-1.1,5.2,1.5), (0.9,1.0,5.3,1.5), (0.0,0.2,6.2,1.45), (-1.2,0.8,5.8,1.25), (1.3,-0.6,5.7,1.25)):
-            bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=rr * sc, location=(tx + ox * sc, ty + oy * sc, oz * sc))
-            lf = bpy.context.active_object
-            lf.scale = (rng_t.uniform(1.0, 1.25), rng_t.uniform(0.9, 1.15), rng_t.uniform(0.65, 0.85))
-            bpy.ops.object.shade_smooth(); lf.data.materials.append(m_ban_lf)
+          def build_banyan_tree(tx, ty, sc=1.0):
+              bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.42 * sc, depth=3.8 * sc, location=(tx, ty, 1.9 * sc))
+              bpy.context.active_object.data.materials.append(m_pine_tr)
+              rng_t = random.Random(int(abs(tx * 100 + ty * 17)))
+              for ox, oy, oz, rr in ((0,0,4.8,2.1), (-1.6,0.4,4.4,1.6), (1.6,-0.3,4.5,1.6), (-0.8,-1.1,5.2,1.5), (0.9,1.0,5.3,1.5), (0.0,0.2,6.2,1.45), (-1.2,0.8,5.8,1.25), (1.3,-0.6,5.7,1.25)):
+                  bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=rr * sc, location=(tx + ox * sc, ty + oy * sc, oz * sc))
+                  lf = bpy.context.active_object
+                  lf.scale = (rng_t.uniform(1.0, 1.25), rng_t.uniform(0.9, 1.15), rng_t.uniform(0.65, 0.85))
+                  bpy.ops.object.shade_smooth(); lf.data.materials.append(m_ban_lf)
 
-    # Dense layered row of tall conical cypress/pine trees behind monument
-    for tx, ty, th, tr in (
-        (-6.2, 59.8, 10.6, 1.7), (-3.8, 60.6, 12.2, 1.9), (-1.4, 60.2, 11.4, 1.75),
-        (1.2, 60.4, 12.8, 1.95), (3.6, 60.0, 11.0, 1.7), (5.8, 60.8, 10.4, 1.65),
-        (-8.6, 64.5, 11.8, 1.8), (7.6, 65.2, 11.5, 1.8),
-    ):
-        build_pine_tree(tx, ty, h=th, r_base=tr)
+          for tx, ty, th, tr in (
+              (-6.2, 59.8, 10.6, 1.7), (-3.8, 60.6, 12.2, 1.9), (-1.4, 60.2, 11.4, 1.75),
+              (1.2, 60.4, 12.8, 1.95), (3.6, 60.0, 11.0, 1.7), (5.8, 60.8, 10.4, 1.65),
+              (-8.6, 64.5, 11.8, 1.8), (7.6, 65.2, 11.5, 1.8),
+          ):
+              build_pine_tree(tx, ty, h=th, r_base=tr)
 
-    # Lush textured banyan trees framing both sides behind monument
-    for tx, ty, sc in ((-9.8, 56.8, 1.05), (9.8, 56.8, 1.05), (-14.2, 62.5, 1.15), (14.2, 63.0, 1.12)):
-        build_banyan_tree(tx, ty, sc=sc)
-
-    '''
-          r_code = r_code[:m_start] + new_alun_buildings + r_code[m_end:]
+          for tx, ty, sc in ((-9.8, 56.8, 1.05), (9.8, 56.8, 1.05), (-14.2, 62.5, 1.15), (14.2, 63.0, 1.12)):
+              build_banyan_tree(tx, ty, sc=sc)
+          """), "    ") + "\n    "
+          r_code = r_code[:m_start] + new_alun_buildings.lstrip() + r_code[m_end:]
 
           # 3. Hide SignYamin ("JL. JEND. S. PARMAN") in s03, s05, s06 so it is never half-cropped top-left
           for target_line in (
@@ -383,7 +360,8 @@ jobs:
 
           open("render_v85.py", "w", encoding="utf-8").write(r_code)
           print("v8.5 scripts prepared cleanly.")
-          EOF
+          PATCHEOF
+          python3 patch_v85.py
           python3 gen_assets_v82.py
 
       - name: Render v8.5 Alun Upgrade
