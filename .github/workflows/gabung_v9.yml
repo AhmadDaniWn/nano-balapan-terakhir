@@ -1,0 +1,45 @@
+name: v9-lengkapi-dan-gabung
+on:
+  push: {branches: [main], paths: ['.github/workflows/gabung_v9.yml']}
+  workflow_dispatch: {}
+permissions: {contents: write, actions: read}
+jobs:
+  sisa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy: {fail-fast: false, matrix: {k: [0,1,2,3]}}
+    defaults: {run: {working-directory: v9}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: pip install 'bpy==4.5.*' playwright pillow numpy && python -m playwright install --with-deps chromium
+      - run: sudo apt-get install -y ffmpeg libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 >/dev/null
+      - run: |
+          F=$(python -c "import json;t=round(sum(s['durasi'] for s in json.load(open('cerita.json'))['adegan'])*30);a,b=t*15//40,t*16//40;k=${{ matrix.k }};print(','.join(map(str,range(a+(b-a)*k//4,a+(b-a)*(k+1)//4))))")
+          python export.py $F x
+          PCT=67 python blend.py x r $F 12 | grep --line-buffered '^frame'
+          python gabung_lapisan.py x r j
+          ffmpeg -y -loglevel error -framerate 30 -pattern_type glob -i 'j/*.jpg' -c:v libx264 -crf 18 -pix_fmt yuv420p part15_${{ matrix.k }}.mp4
+      - uses: actions/upload-artifact@v4
+        with: {name: 'sisa${{ matrix.k }}', path: 'v9/part15_*.mp4', retention-days: 5}
+  gabung:
+    needs: sisa
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'v9part*', merge-multiple: true, path: v9, run-id: 52860688650, github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'sisa*', merge-multiple: true, path: v9}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: pip install numpy && (command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg))
+      - working-directory: v9
+        run: |
+          test $(ls part*.mp4 | wc -l) -eq 43
+          python audio.py
+          for f in $(ls part*.mp4 | sort -V); do echo "file '$f'"; done > list.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -i audio.wav -c:v copy -c:a aac -b:a 192k -shortest -movflags +faststart nano-balapan-terakhir.mp4
+          gh release create v9-lengkap nano-balapan-terakhir.mp4 -t "NANO v9 (motor sport)" -n "Versi sebelum revisi matic"
+        env: {GH_TOKEN: '${{ github.token }}'}
