@@ -1,0 +1,221 @@
+name: nano-balapan-terakhir-bench-v85-1080p30
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/benchmark_v85_1080p30.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Blender 4.5 & deps
+        run: |
+          set -e; sudo apt-get update -qq; sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libice6 xz-utils curl; BLENDER_VER="4.5.0"; URL="https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz"; echo "Downloading $URL"; curl -fSL "$URL" -o /tmp/blender.tar.xz; sudo mkdir -p /opt/blender; sudo tar -xf /tmp/blender.tar.xz -C /opt/blender --strip-components=1; rm -f /tmp/blender.tar.xz; sudo ln -sf /opt/blender/blender /usr/local/bin/blender; ls -la /usr/local/bin/blender /opt/blender; which blender; blender --version; pip install --quiet pillow numpy requests
+
+      - name: Download CC0 PBR textures & HDRIs (Poly Haven)
+        run: |
+          python3 - << 'EOF'
+          import os, requests
+          os.makedirs("/tmp/cc0", exist_ok=True)
+          headers = {"User-Agent": "nano-balapan-terakhir/1.0"}
+          def dl_file(url, dest):
+              r = requests.get(url, headers=headers, timeout=60); r.raise_for_status()
+              with open(dest, "wb") as f: f.write(r.content)
+          def dl_tex(slug, out_prefix, res="2k"):
+              data = requests.get(f"https://api.polyhaven.com/files/{slug}", headers=headers, timeout=30).json()
+              for key, tag in (("Diffuse", "diff"), ("Rough", "rough"), ("nor_gl", "nor")):
+                  if key in data and res in data[key]:
+                      fmt = "jpg" if "jpg" in data[key][res] else "png"
+                      if fmt in data[key][res]:
+                          dl_file(data[key][res][fmt]["url"], f"/tmp/cc0/{out_prefix}_{tag}.{fmt}")
+          def dl_hdr(slug, dest, res="2k"):
+              data = requests.get(f"https://api.polyhaven.com/files/{slug}", headers=headers, timeout=30).json()
+              dl_file(data["hdri"][res]["hdr"]["url"], dest)
+          for fn in (
+              lambda: dl_tex("asphalt_02", "asphalt", "2k"),
+              lambda: dl_tex("concrete_pavement", "pave", "2k"),
+              lambda: dl_hdr("modern_evening_street", "/tmp/cc0/evening.hdr", "2k"),
+              lambda: dl_hdr("spruit_sunrise", "/tmp/cc0/sunrise.hdr", "2k"),
+          ):
+              try: fn()
+              except Exception as e: print("dl warn:", e)
+          EOF
+
+      - name: Extract v8.4 base scripts & apply v8.5 Alun-Alun Lumajang Upgrade
+        run: |
+          python3 - << 'PYEOF'
+          import re, textwrap
+          src = open(".github/workflows/render_balapan_v85_alun_upgrade.yml", encoding="utf-8").read()
+          m = re.search(r"cat << 'PATCHEOF' > patch_v85\.py\n(.*?)\n\s*PATCHEOF", src, re.S)
+          assert m, "Could not extract patch_v85.py from v8.5 workflow"
+          open("patch_v85.py", "w", encoding="utf-8").write(textwrap.dedent(m.group(1)).lstrip("\n"))
+          print("Extracted exact patch_v85.py from render_balapan_v85_alun_upgrade.yml")
+          PYEOF
+          python3 patch_v85.py
+          python3 gen_assets_v82.py
+
+      - name: Patch render_v85.py for 30-frame 1080x1920 30 FPS benchmark
+        run: |
+          cat << 'BENCHEOF' > patch_bench.py
+          code = open("render_v85.py", encoding="utf-8").read()
+
+          s_idx = code.index("scenes = [")
+          s_end = code.index("]", s_idx) + 1
+          code = code[:s_idx] + 'scenes = [\n    ("s05_pengejaran", False),\n]' + code[s_end:]
+
+          old_setup = 'def setup_render(scene, w=720, h=1280, samples=26, motion_blur=False, shutter=0.40, dof_dist=None, fstop=2.8):'
+          new_setup = 'def setup_render(scene, w=1080, h=1920, samples=20, motion_blur=False, shutter=0.40, dof_dist=None, fstop=2.8):'
+          assert old_setup in code, "setup_render signature not found"
+          code = code.replace(old_setup, new_setup, 1)
+
+          old_denoise = 'scene.cycles.use_denoising = True'
+          new_denoise = (
+              'scene.cycles.use_denoising = False\n'
+              '    scene.cycles.use_adaptive_sampling = True\n'
+              '    scene.cycles.adaptive_threshold = 0.04\n'
+              '    scene.cycles.max_bounces = 6\n'
+              '    scene.cycles.diffuse_bounces = 2\n'
+              '    scene.cycles.glossy_bounces = 2\n'
+              '    scene.cycles.transmission_bounces = 2\n'
+              '    scene.cycles.transparent_max_bounces = 4\n'
+              '    scene.render.fps = 30\n'
+              '    scene.frame_start = 1\n'
+              '    scene.frame_end = 30'
+          )
+          assert old_denoise in code, "use_denoising line not found"
+          code = code.replace(old_denoise, new_denoise, 1)
+
+          old_cam_block = (
+              'cam = place_cam((-1.55, 2.2, 1.65), (0.0, 16.5, 1.15), lens=24)\n'
+              '        bpy.context.scene.frame_set(1); cam.keyframe_insert("location", frame=1)\n'
+              '        bpy.context.scene.frame_set(2); cam.location.y += 1.35; cam.keyframe_insert("location", frame=2)\n'
+              '        bpy.context.scene.frame_set(1)'
+          )
+          new_cam_block = (
+              'cam = place_cam((-1.55, 2.2, 1.65), (0.0, 16.5, 1.15), lens=24)\n'
+              '        anim_objs = [cam]\n'
+              '        for obj_name in ("NanoVario", "NanoRide", "RizkyVario", "RizkyRide", "PoliceSUV"):\n'
+              '            o = bpy.data.objects.get(obj_name)\n'
+              '            if o:\n'
+              '                anim_objs.append(o)\n'
+              '        bpy.context.scene.frame_set(1)\n'
+              '        for o in anim_objs:\n'
+              '            o.keyframe_insert("location", frame=1)\n'
+              '        bpy.context.scene.frame_set(30)\n'
+              '        for o in anim_objs:\n'
+              '            o.location.y += 12.0\n'
+              '            o.keyframe_insert("location", frame=30)\n'
+              '        for o in anim_objs:\n'
+              '            if o.animation_data and o.animation_data.action:\n'
+              '                for fc in o.animation_data.action.fcurves:\n'
+              '                    for kp in fc.keyframe_points:\n'
+              '                        kp.interpolation = "LINEAR"\n'
+              '        bpy.context.scene.frame_set(1)'
+          )
+          assert old_cam_block in code, "s05_pengejaran camera block not found"
+          code = code.replace(old_cam_block, new_cam_block, 1)
+
+          old_render = (
+              '    os.makedirs("renders", exist_ok=True)\n'
+              '    out_path = os.path.abspath(f"renders/{sname}.png")\n'
+              '    bpy.context.scene.render.filepath = out_path\n'
+              '    bpy.ops.render.render(write_still=True)\n'
+              '    print(f"Rendered {out_path}")'
+          )
+          new_render = (
+              '    import time, json, statistics\n'
+              '    os.makedirs("bench_frames", exist_ok=True)\n'
+              '    times = []\n'
+              '    t_total_start = time.perf_counter()\n'
+              '    for fr in range(1, 31):\n'
+              '        bpy.context.scene.frame_set(fr)\n'
+              '        out_path = os.path.abspath(f"bench_frames/frame_{fr:04d}.png")\n'
+              '        bpy.context.scene.render.filepath = out_path\n'
+              '        t0 = time.perf_counter()\n'
+              '        bpy.ops.render.render(write_still=True)\n'
+              '        dt = time.perf_counter() - t0\n'
+              '        times.append(dt)\n'
+              '        print(f"[BENCH] Frame {fr:02d}/30: {dt:.2f}s -> {out_path}", flush=True)\n'
+              '    total_s = time.perf_counter() - t_total_start\n'
+              '    avg_s = sum(times) / len(times)\n'
+              '    med_s = statistics.median(times)\n'
+              '    min_s = min(times)\n'
+              '    max_s = max(times)\n'
+              '    est_1_s = avg_s * 4950.0\n'
+              '    est_7_s = est_1_s / 7.0\n'
+              '    summary = (\n'
+              '        "=== BENCHMARK v8.5 1080x1920 30 FPS (s05_pengejaran) ===\\n"\n'
+              '        f"Resolution: 1080x1920 (9:16), FPS: 30, Frames: 1-30 (1.0s)\\n"\n'
+              '        f"Engine: Cycles CPU, Samples: 20, Adaptive Sampling: True (0.04), Denoising: False (no OIDN)\\n"\n'
+              '        f"Per-frame times (s): {[round(x, 2) for x in times]}\\n"\n'
+              '        f"Avg: {avg_s:.2f} s/frame | Median: {med_s:.2f} s/frame | Min: {min_s:.2f} s | Max: {max_s:.2f} s\\n"\n'
+              '        f"Total 30 frames: {total_s:.2f} s ({total_s/60.0:.2f} min)\\n"\n'
+              '        f"Estimate 4,950 frames (165s) - 1 runner: {est_1_s:.1f} s ({est_1_s/60.0:.1f} min / {est_1_s/3600.0:.2f} h)\\n"\n'
+              '        f"Estimate 4,950 frames (165s) - 7 runners matrix: {est_7_s:.1f} s ({est_7_s/60.0:.1f} min / {est_7_s/3600.0:.2f} h)\\n"\n'
+              '    )\n'
+              '    print(summary, flush=True)\n'
+              '    open("bench_frames/benchmark_log.txt", "w", encoding="utf-8").write(summary)\n'
+              '    json.dump({\n'
+              '        "scene": sname,\n'
+              '        "resolution": "1080x1920",\n'
+              '        "fps": 30,\n'
+              '        "frames": 30,\n'
+              '        "samples": 20,\n'
+              '        "adaptive_sampling": True,\n'
+              '        "adaptive_threshold": 0.04,\n'
+              '        "denoising": False,\n'
+              '        "per_frame_s": [round(x, 3) for x in times],\n'
+              '        "avg_s_per_frame": round(avg_s, 3),\n'
+              '        "median_s_per_frame": round(med_s, 3),\n'
+              '        "min_s": round(min_s, 3),\n'
+              '        "max_s": round(max_s, 3),\n'
+              '        "total_30_frames_s": round(total_s, 3),\n'
+              '        "est_4950_frames_1_runner_s": round(est_1_s, 1),\n'
+              '        "est_4950_frames_1_runner_hours": round(est_1_s / 3600.0, 2),\n'
+              '        "est_4950_frames_7_runners_s": round(est_7_s, 1),\n'
+              '        "est_4950_frames_7_runners_hours": round(est_7_s / 3600.0, 2),\n'
+              '    }, open("bench_frames/benchmark_metrics.json", "w", encoding="utf-8"), indent=2)'
+          )
+          assert old_render in code, "Final render block not found"
+          code = code.replace(old_render, new_render, 1)
+
+          open("bench_v85.py", "w", encoding="utf-8").write(code)
+          print("bench_v85.py created cleanly.")
+          BENCHEOF
+          python3 patch_bench.py
+
+      - name: Run 30-frame 1080x1920 30 FPS benchmark
+        run: |
+          /usr/local/bin/blender --background --python bench_v85.py
+
+      - name: Encode benchmark_v85_1080p30.mp4 with ffmpeg
+        run: |
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          ffmpeg -y -framerate 30 -start_number 1 -i bench_frames/frame_%04d.png \
+            -c:v libx264 -pix_fmt yuv420p -crf 18 -r 30 benchmark_v85_1080p30.mp4
+          ls -lh benchmark_v85_1080p30.mp4 bench_frames/benchmark_log.txt
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nano-balapan-terakhir-bench-v85-1080p30
+          path: |
+            benchmark_v85_1080p30.mp4
+            bench_frames/benchmark_log.txt
+            bench_frames/benchmark_metrics.json
