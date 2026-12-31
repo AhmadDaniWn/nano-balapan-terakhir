@@ -1,0 +1,437 @@
+name: nano-balapan-terakhir-full-v86-1080p30
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/render_balapan_full_v86_1080p30.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  render_scenes:
+    name: Render ${{ matrix.scene }} (${{ matrix.frames }}f)
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scene: "s01_malam_yang_salah", is_sun: "false", frames: 707 }
+          - { scene: "s02_tantangan", is_sun: "false", frames: 707 }
+          - { scene: "s03_balapan_dimulai", is_sun: "false", frames: 707 }
+          - { scene: "s04_sirene_polisi", is_sun: "false", frames: 707 }
+          - { scene: "s05_pengejaran", is_sun: "false", frames: 707 }
+          - { scene: "s06_akhir_balapan", is_sun: "false", frames: 707 }
+          - { scene: "s07_pesan_terakhir", is_sun: "true", frames: 708 }
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Blender 4.5 & deps
+        run: |
+          set -e; sudo apt-get update -qq; sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libice6 xz-utils curl; BLENDER_VER="4.5.0"; URL="https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz"; echo "Downloading $URL"; curl -fSL "$URL" -o /tmp/blender.tar.xz; sudo mkdir -p /opt/blender; sudo tar -xf /tmp/blender.tar.xz -C /opt/blender --strip-components=1; rm -f /tmp/blender.tar.xz; sudo ln -sf /opt/blender/blender /usr/local/bin/blender; ls -la /usr/local/bin/blender /opt/blender; which blender; blender --version; pip install --quiet pillow numpy requests
+
+      - name: Install Mesa, Xvfb & ffmpeg for headless EEVEE Next
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1-mesa-dri xvfb mesa-utils ffmpeg
+
+      - name: Download CC0 PBR textures & HDRIs (Poly Haven)
+        run: |
+          python3 - << 'EOF'
+          import os, requests
+          os.makedirs("/tmp/cc0", exist_ok=True)
+          headers = {"User-Agent": "nano-balapan-terakhir/1.0"}
+          def dl_file(url, dest):
+              r = requests.get(url, headers=headers, timeout=60); r.raise_for_status()
+              with open(dest, "wb") as f: f.write(r.content)
+          def dl_tex(slug, out_prefix, res="2k"):
+              data = requests.get(f"https://api.polyhaven.com/files/{slug}", headers=headers, timeout=30).json()
+              for key, tag in (("Diffuse", "diff"), ("Rough", "rough"), ("nor_gl", "nor")):
+                  if key in data and res in data[key]:
+                      fmt = "jpg" if "jpg" in data[key][res] else "png"
+                      if fmt in data[key][res]:
+                          dl_file(data[key][res][fmt]["url"], f"/tmp/cc0/{out_prefix}_{tag}.{fmt}")
+          def dl_hdr(slug, dest, res="2k"):
+              data = requests.get(f"https://api.polyhaven.com/files/{slug}", headers=headers, timeout=30).json()
+              dl_file(data["hdri"][res]["hdr"]["url"], dest)
+          for fn in (
+              lambda: dl_tex("asphalt_02", "asphalt", "2k"),
+              lambda: dl_tex("concrete_pavement", "pave", "2k"),
+              lambda: dl_hdr("modern_evening_street", "/tmp/cc0/evening.hdr", "2k"),
+              lambda: dl_hdr("spruit_sunrise", "/tmp/cc0/sunrise.hdr", "2k"),
+          ):
+              try: fn()
+              except Exception as e: print("dl warn:", e)
+          EOF
+
+      - name: Apply v8.5 Alun-Alun patches & v8.6 QA fixes + animation script
+        run: |
+          python3 - << 'EOF'
+          import re, textwrap, subprocess
+
+          # 1. Extract & run exact patch_v85.py from v8.5 workflow to preserve all Alun-Alun v8.5 patches
+          v85_yml = open(".github/workflows/render_balapan_v85_alun_upgrade.yml", encoding="utf-8").read()
+          m = re.search(r"cat << 'PATCHEOF' > patch_v85\.py\n(.*?)\n\s*PATCHEOF", v85_yml, re.S)
+          assert m, "Could not extract patch_v85.py from v8.5 workflow"
+          open("patch_v85.py", "w", encoding="utf-8").write(textwrap.dedent(m.group(1)).lstrip("\n"))
+          subprocess.check_call(["python3", "patch_v85.py"])
+          subprocess.check_call(["python3", "gen_assets_v82.py"])
+
+          # 2. Apply v8.6 final QA bug fixes onto render_v85.py
+          r = open("render_v85.py", encoding="utf-8").read()
+
+          # 2a. Hide SignYamin ("JL. JEND. S. PARMAN") also in s04_sirene_polisi (keep intact in s01 & s02)
+          target_s04 = 'elif sname == "s04_sirene_polisi":'
+          assert target_s04 in r, "s04_sirene_polisi not found"
+          r = r.replace(
+              target_s04,
+              target_s04 + '\n    if "SignYamin" in bpy.data.objects: bpy.data.objects["SignYamin"].hide_render = True',
+              1,
+          )
+
+          # 2b. Sharpen yellow dashed road markings & black-white kansteen contrast
+          r = r.replace(
+              'm_dash = make_mat("Dash", (0.96,0.80,0.18,1), rough=0.48)',
+              'm_dash = make_mat("Dash", (1.0,0.86,0.06,1), rough=0.36, emit=(1.0,0.84,0.08,1), emit_str=0.22 if is_sunrise else 0.55)',
+              1,
+          )
+          r = r.replace(
+              'bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, y, 0.012))\n        d = bpy.context.active_object; d.scale = (0.14, 3.0, 1.0); d.data.materials.append(m_dash)',
+              'bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, y, 0.016))\n        d = bpy.context.active_object; d.scale = (0.22, 3.2, 1.0); d.data.materials.append(m_dash)',
+              1,
+          )
+          r = r.replace(
+              'mb = make_mat("KB", (0.08,0.09,0.11,1), rough=0.72)\n    mw = make_mat("KW", (0.86,0.88,0.90,1), rough=0.65)',
+              'mb = make_mat("KB", (0.025,0.03,0.04,1), rough=0.76)\n    mw = make_mat("KW", (0.98,0.98,0.97,1), rough=0.48, emit=(0.98,0.98,0.96,1), emit_str=0.06 if is_sunrise else 0.16)',
+              1,
+          )
+
+          # 2c. Keep Vario yaw_deg=90° straight along +Y and tire contact z=0.292 (verified untouched)
+          assert "0.292" in r, "Vario tire z=0.292 missing"
+
+          # 2d. s06_akhir_balapan: give more breathing room between Arif foreground and SUV POLISI 08
+          r = r.replace(
+              'build_police_suv(loc=(1.9, 13.0, 0), yaw_deg=-152)\n        make_sprite("Arif", "sprites/arif_stand.png", (-0.52, 5.2, 0), height=1.82)',
+              'build_police_suv(loc=(2.35, 14.2, 0), yaw_deg=-152)\n        make_sprite("Arif", "sprites/arif_stand.png", (-0.82, 4.9, 0), height=1.82)',
+              1,
+          )
+
+          # 2e. s07_pesan_terakhir: shift PENDOPO ARYA WIRARAJA left/inside frame & tidy JL. ALUN-ALUN UTARA
+          r = r.replace(
+              'make_bevel_text("PendopoText3D", "PENDOPO ARYA WIRARAJA", (px, 64.4, 0.55), size=0.62, extrude=0.08, bevel_d=0.015, mat=m_pt_w)',
+              'make_bevel_text("PendopoText3D", "PENDOPO ARYA WIRARAJA", (px - 2.6, 64.4, 0.55), size=0.54, extrude=0.08, bevel_d=0.015, mat=m_pt_w)',
+              1,
+          )
+          r = r.replace(
+              'bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.045, depth=2.35, location=(5.3, 48.5, 1.175))',
+              'bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.045, depth=2.50, location=(6.0, 48.0, 1.25))',
+              1,
+          )
+          r = r.replace(
+              'make_sprite("SignAlunUtara", "sprites/sign_alun_utara.png", (5.3, 48.45, 2.28), height=0.34, yaw_deg=-8, emit_str=0.18 if is_sunrise else 0.45)',
+              'make_sprite("SignAlunUtara", "sprites/sign_alun_utara.png", (6.0, 47.95, 2.45), height=0.32, yaw_deg=-10, emit_str=0.18 if is_sunrise else 0.45)',
+              1,
+          )
+
+          # 3. Replace static render loop with single-scene animated v8.6 renderer
+          loop_marker = "scenes = ["
+          idx_loop = r.index(loop_marker)
+          header = r[:idx_loop]
+
+          v86_tail = textwrap.dedent("""\
+          # === v8.6 Animated Full-Render Driver (1080x1920 @ 30 FPS) ===
+          SCENE_NAME = os.environ["SCENE_NAME"]
+          IS_SUN = os.environ.get("IS_SUN", "false").lower() == "true"
+          NUM_FRAMES = int(os.environ.get("NUM_FRAMES", "707"))
+          ENGINE_MODE = os.environ.get("ENGINE_MODE", "eevee").lower()
+
+          def configure_v86_render(scene, w=1080, h=1920, fps=30, motion_blur=False, shutter=0.40, dof_dist=None, fstop=2.8):
+              scene.render.resolution_x = w
+              scene.render.resolution_y = h
+              scene.render.resolution_percentage = 100
+              scene.render.fps = fps
+              scene.render.fps_base = 1.0
+              scene.render.image_settings.file_format = "PNG"
+              scene.render.image_settings.color_mode = "RGB"
+              scene.frame_start = 1
+              scene.frame_end = NUM_FRAMES
+              scene.view_settings.view_transform = "AgX"
+              try:
+                  scene.view_settings.look = "AgX - Medium High Contrast"
+              except Exception:
+                  pass
+              scene.render.use_motion_blur = motion_blur
+              scene.render.motion_blur_shutter = shutter
+              if dof_dist is not None:
+                  scene.camera.data.dof.use_dof = True
+                  scene.camera.data.dof.focus_distance = dof_dist
+                  scene.camera.data.dof.aperture_fstop = fstop
+              else:
+                  scene.camera.data.dof.use_dof = False
+
+              if ENGINE_MODE == "cycles":
+                  scene.render.engine = "CYCLES"
+                  scene.cycles.device = "CPU"
+                  scene.cycles.samples = 6
+                  scene.cycles.use_adaptive_sampling = True
+                  scene.cycles.adaptive_threshold = 0.08
+                  scene.cycles.use_denoising = True
+                  scene.render.use_persistent_data = True
+                  print("[v8.6] Using CYCLES CPU fallback (samples=6, adaptive=0.08, persistent_data=True)")
+              else:
+                  scene.render.engine = "BLENDER_EEVEE_NEXT"
+                  ev = scene.eevee
+                  ev.taa_render_samples = 16
+                  if hasattr(ev, "use_shadows"):
+                      ev.use_shadows = True
+                  if hasattr(ev, "shadow_ray_count"):
+                      ev.shadow_ray_count = 2
+                  if hasattr(ev, "use_raytracing"):
+                      ev.use_raytracing = False
+                  print("[v8.6] Using BLENDER_EEVEE_NEXT (taa_render_samples=16, AgX)")
+
+          def set_linear_anim(obj):
+              if obj and obj.animation_data and obj.animation_data.action:
+                  for fc in obj.animation_data.action.fcurves:
+                      for kp in fc.keyframe_points:
+                          kp.interpolation = "LINEAR"
+
+          def animate_loc(obj, start_loc, end_loc):
+              if not obj:
+                  return
+              obj.location = start_loc
+              obj.keyframe_insert("location", frame=1)
+              obj.location = end_loc
+              obj.keyframe_insert("location", frame=NUM_FRAMES)
+              set_linear_anim(obj)
+
+          clear_scene()
+          build_world(is_sunrise=IS_SUN)
+          scene = bpy.context.scene
+
+          if SCENE_NAME == "s01_malam_yang_salah":
+              build_vario("NanoVario", (-2.1, 6.2, 0), 90, NANO_BLK, GOLD, GOLD)
+              build_vario("RizkyVario", (2.1, 6.6, 0), 90, RIZKY_RED, WHT, RIZKY_RED)
+              make_sprite("Nano", "sprites/nano_stand.png", (-1.15, 5.4, 0), height=1.76)
+              make_sprite("Rizky", "sprites/rizky_stand.png", (1.15, 5.6, 0), height=1.78)
+              cam = place_cam((-0.9, -6.2, 2.35), (0.0, 14.0, 2.2), lens=24)
+              animate_loc(cam, (-0.9, -6.2, 2.35), (-0.35, -3.4, 1.95))
+              configure_v86_render(scene, dof_dist=10.5, fstop=4.0)
+
+          elif SCENE_NAME == "s02_tantangan":
+              build_vario("NanoVario", (-2.25, 6.8, 0), 90, NANO_BLK, GOLD, GOLD)
+              build_vario("RizkyVario", (2.25, 6.4, 0), 90, RIZKY_RED, WHT, RIZKY_RED)
+              make_sprite("Nano", "sprites/nano_stand.png", (-1.05, 5.5, 0), height=1.76)
+              make_sprite("Rizky", "sprites/rizky_stand.png", (1.05, 5.5, 0), height=1.76)
+              cam = place_cam((1.10, -5.2, 1.60), (0.0, 6.4, 1.25), lens=24)
+              animate_loc(cam, (1.10, -5.2, 1.60), (0.35, -2.8, 1.48))
+              configure_v86_render(scene, dof_dist=7.3, fstop=3.2)
+
+          elif SCENE_NAME == "s03_balapan_dimulai":
+              if "SignYamin" in bpy.data.objects: bpy.data.objects["SignYamin"].hide_render = True
+              nv = build_vario("NanoVario", (-0.85, 11.4, 0), 90, NANO_BLK, GOLD, GOLD)
+              nr = make_sprite("NanoRide", "sprites/nano_ride.png", (-0.85, 11.3, 0.44), height=1.34, yaw_deg=0)
+              rv = build_vario("RizkyVario", (0.95, 13.6, 0), 90, RIZKY_RED, WHT, RIZKY_RED)
+              rr = make_sprite("RizkyRide", "sprites/rizky_ride.png", (0.95, 13.5, 0.44), height=1.34, yaw_deg=0)
+              cam = place_cam((-2.4, 3.0, 1.25), (0.05, 12.2, 0.90), lens=28)
+              animate_loc(nv, (-0.85, 11.4, 0), (-0.85, 43.4, 0))
+              animate_loc(nr, (-0.85, 11.3, 0.44), (-0.85, 43.3, 0.44))
+              animate_loc(rv, (0.95, 13.6, 0), (0.95, 49.6, 0))
+              animate_loc(rr, (0.95, 13.5, 0.44), (0.95, 49.5, 0.44))
+              animate_loc(cam, (-2.4, 3.0, 1.25), (-1.45, 36.0, 1.35))
+              configure_v86_render(scene, motion_blur=True, shutter=0.45, dof_dist=7.0, fstop=3.5)
+
+          elif SCENE_NAME == "s04_sirene_polisi":
+              if "SignYamin" in bpy.data.objects: bpy.data.objects["SignYamin"].hide_render = True
+              build_police_suv(loc=(0.85, 11.4, 0), yaw_deg=-135)
+              make_sprite("Arif", "sprites/arif_stand.png", (-1.15, 7.6, 0), height=1.80)
+              cam = place_cam((-0.55, -2.8, 1.58), (0.35, 10.2, 1.20), lens=23)
+              animate_loc(cam, (-0.55, -2.8, 1.58), (-0.20, 0.2, 1.48))
+              configure_v86_render(scene, dof_dist=7.2, fstop=3.2)
+
+          elif SCENE_NAME == "s05_pengejaran":
+              if "SignYamin" in bpy.data.objects: bpy.data.objects["SignYamin"].hide_render = True
+              nv = build_vario("NanoVario", (-1.15, 19.0, 0), 90, NANO_BLK, GOLD, GOLD)
+              nr = make_sprite("NanoRide", "sprites/nano_ride.png", (-1.15, 18.9, 0.44), height=1.28)
+              rv = build_vario("RizkyVario", (1.15, 21.0, 0), 90, RIZKY_RED, WHT, RIZKY_RED)
+              rr = make_sprite("RizkyRide", "sprites/rizky_ride.png", (1.15, 20.9, 0.44), height=1.28)
+              suv = build_police_suv(loc=(0.0, 12.2, 0), yaw_deg=90)
+              cam = place_cam((-1.55, 2.2, 1.65), (0.0, 16.5, 1.15), lens=24)
+              animate_loc(nv, (-1.15, 19.0, 0), (-1.15, 61.0, 0))
+              animate_loc(nr, (-1.15, 18.9, 0.44), (-1.15, 60.9, 0.44))
+              animate_loc(rv, (1.15, 21.0, 0), (1.15, 63.0, 0))
+              animate_loc(rr, (1.15, 20.9, 0.44), (1.15, 62.9, 0.44))
+              animate_loc(suv, (0.0, 12.2, 0), (0.0, 54.2, 0))
+              animate_loc(cam, (-1.55, 2.2, 1.65), (-1.05, 44.2, 1.72))
+              configure_v86_render(scene, motion_blur=True, shutter=0.48, dof_dist=8.2, fstop=4.0)
+
+          elif SCENE_NAME == "s06_akhir_balapan":
+              if "SignYamin" in bpy.data.objects: bpy.data.objects["SignYamin"].hide_render = True
+              build_police_suv(loc=(2.35, 14.2, 0), yaw_deg=-152)
+              make_sprite("Arif", "sprites/arif_stand.png", (-0.82, 4.9, 0), height=1.82)
+              make_sprite("Nano", "sprites/nano_stand.png", (1.35, 10.6, 0), height=1.74)
+              cam = place_cam((-0.45, -2.0, 1.46), (0.30, 6.8, 1.22), lens=28)
+              animate_loc(cam, (-0.45, -2.0, 1.46), (-0.65, 0.6, 1.42))
+              configure_v86_render(scene, dof_dist=5.6, fstop=1.8)
+
+          elif SCENE_NAME == "s07_pesan_terakhir":
+              build_vario("NanoVario", (-0.25, 42.5, 0), 90, NANO_BLK, GOLD, GOLD)
+              make_sprite("Nano", "sprites/nano_stand.png", (-1.18, 40.6, 0), height=1.76)
+              make_sprite("Bima", "sprites/bima_stand.png", (1.18, 40.8, 0), height=1.76)
+              cam = place_cam((0.0, 31.2, 1.55), (0.0, 56.0, 4.2), lens=24)
+              animate_loc(cam, (0.0, 31.2, 1.55), (0.0, 34.4, 1.85))
+              configure_v86_render(scene, dof_dist=8.0, fstop=5.0)
+          else:
+              raise ValueError(f"Unknown SCENE_NAME: {SCENE_NAME}")
+
+          out_dir = os.path.abspath(f"frames/{SCENE_NAME}")
+          os.makedirs(out_dir, exist_ok=True)
+          scene.render.filepath = os.path.join(out_dir, "frame_")
+          bpy.ops.render.render(animation=True)
+          print(f"[v8.6] Done rendering {SCENE_NAME} ({NUM_FRAMES} frames) -> {out_dir}")
+          """)
+
+          open("render_scene_v86.py", "w", encoding="utf-8").write(header + v86_tail)
+          print("v8.6 script generated cleanly.")
+          EOF
+
+      - name: Render scene (EEVEE Next headless + automatic Cycles CPU fallback)
+        env:
+          SCENE_NAME: ${{ matrix.scene }}
+          IS_SUN: ${{ matrix.is_sun }}
+          NUM_FRAMES: ${{ matrix.frames }}
+        run: |
+          set -o pipefail
+          mkdir -p "frames/${SCENE_NAME}"
+          echo "=== Attempting BLENDER_EEVEE_NEXT via xvfb-run + Mesa for ${SCENE_NAME} (${NUM_FRAMES} frames) ==="
+          if ENGINE_MODE=eevee xvfb-run -a -s "-screen 0 1280x1920x24" /usr/local/bin/blender --background --python render_scene_v86.py; then
+            CNT=$(find "frames/${SCENE_NAME}" -name "frame_*.png" -size +0c | wc -l)
+            echo "EEVEE Next rendered ${CNT}/${NUM_FRAMES} valid PNG frames."
+          else
+            CNT=0
+            echo "EEVEE Next failed on headless runner."
+          fi
+
+          if [ "${CNT}" -lt "${NUM_FRAMES}" ]; then
+            echo "=== Falling back to Cycles CPU (samples=6, adaptive=0.08, persistent_data=True) ==="
+            rm -rf "frames/${SCENE_NAME}"
+            mkdir -p "frames/${SCENE_NAME}"
+            ENGINE_MODE=cycles /usr/local/bin/blender --background --python render_scene_v86.py
+            CNT=$(find "frames/${SCENE_NAME}" -name "frame_*.png" -size +0c | wc -l)
+            echo "Cycles CPU rendered ${CNT}/${NUM_FRAMES} valid PNG frames."
+            [ "${CNT}" -eq "${NUM_FRAMES}" ] || (echo "ERROR: incomplete frame count ${CNT}/${NUM_FRAMES}" && exit 1)
+          fi
+
+      - name: Encode scene MP4 (H.264 yuv420p CRF 18 30fps)
+        env:
+          SCENE_NAME: ${{ matrix.scene }}
+        run: |
+          set -e
+          mkdir -p out
+          ffmpeg -y -framerate 30 -start_number 1 \
+            -i "frames/${SCENE_NAME}/frame_%04d.png" \
+            -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium -r 30 \
+            -movflags +faststart "out/${SCENE_NAME}.mp4"
+          ls -lh "out/${SCENE_NAME}.mp4"
+          ffprobe -v error -select_streams v:0 \
+            -show_entries stream=width,height,r_frame_rate,nb_frames,duration \
+            -of default=noprint_wrappers=1 "out/${SCENE_NAME}.mp4"
+
+      - name: Upload scene MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scene-${{ matrix.scene }}
+          path: out/${{ matrix.scene }}.mp4
+          retention-days: 7
+
+  merge_and_qc:
+    name: Merge 7 Scenes & Auto-QC (1080p30)
+    needs: render_scenes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Download all 7 scene artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: scene-*
+          merge-multiple: true
+          path: clips
+
+      - name: Verify clips, concat & Auto-QC
+        run: |
+          set -e
+          ls -lh clips/
+          SCENES=(
+            s01_malam_yang_salah
+            s02_tantangan
+            s03_balapan_dimulai
+            s04_sirene_polisi
+            s05_pengejaran
+            s06_akhir_balapan
+            s07_pesan_terakhir
+          )
+          : > concat_list.txt
+          for s in "${SCENES[@]}"; do
+            f="clips/${s}.mp4"
+            test -s "$f" || (echo "ERROR: Missing or empty clip $f" && exit 1)
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,nb_frames,duration -of default=noprint_wrappers=1 "$f"
+            echo "file '$PWD/$f'" >> concat_list.txt
+          done
+
+          ffmpeg -y -f concat -safe 0 -i concat_list.txt -c copy -movflags +faststart NANO_Balapan_Terakhir_FULL_1080p30.mp4
+
+          echo "========================================"
+          echo "AUTO-QC SUMMARY — FULL RENDER v8.6"
+          echo "========================================"
+          ls -lh NANO_Balapan_Terakhir_FULL_1080p30.mp4
+          ffprobe -v error -select_streams v:0 \
+            -show_entries stream=codec_name,pix_fmt,width,height,r_frame_rate,nb_frames,duration \
+            -of default=noprint_wrappers=1 NANO_Balapan_Terakhir_FULL_1080p30.mp4
+          BYTES=$(stat -c%s NANO_Balapan_Terakhir_FULL_1080p30.mp4)
+          echo "FILE_BYTES=${BYTES}"
+
+      - name: Upload final artifact (Full MP4 + 7 scene clips)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nano-balapan-terakhir-full-1080p30
+          path: |
+            NANO_Balapan_Terakhir_FULL_1080p30.mp4
+            clips/*.mp4
+          retention-days: 14
+
+      - name: Save preview copy to previews/ if <= 45 MB [skip ci]
+        run: |
+          set -e
+          BYTES=$(stat -c%s NANO_Balapan_Terakhir_FULL_1080p30.mp4)
+          MAX_BYTES=47185920
+          if [ "$BYTES" -le "$MAX_BYTES" ]; then
+            mkdir -p previews
+            cp NANO_Balapan_Terakhir_FULL_1080p30.mp4 previews/NANO_Balapan_Terakhir_FULL_1080p30.mp4
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add previews/NANO_Balapan_Terakhir_FULL_1080p30.mp4
+            git commit -m "Add full render v8.6 1080p30 preview [skip ci]" || true
+            git push
+          else
+            echo "Skipping git commit to previews/: file size ${BYTES} bytes exceeds 45 MB limit (${MAX_BYTES} bytes)."
+          fi
