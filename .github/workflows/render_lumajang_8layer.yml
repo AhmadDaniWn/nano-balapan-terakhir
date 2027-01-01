@@ -1,0 +1,449 @@
+name: lumajang-kota-3d-8layer-blender45
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/render_lumajang_8layer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Blender 4.5 (bpy) & Pillow
+        run: |
+          pip install --quiet "bpy==4.5.*" pillow numpy
+
+      - name: Build & Render Kota Lumajang 8-Layer (Blender 4.5 Cycles)
+        run: |
+          cat << 'EOF' > render_lumajang_8layer.py
+          import bpy, math, os, random
+          from mathutils import Vector
+
+          random.seed(813522)
+          os.makedirs("out_lumajang", exist_ok=True)
+
+          def clear_scene():
+              bpy.ops.wm.read_factory_settings(use_empty=True)
+
+          def make_mat(name, color=(0.5,0.5,0.5,1), rough=0.65, metal=0.0, coat=0.0, emit=None, emit_str=0.0):
+              if name in bpy.data.materials:
+                  return bpy.data.materials[name]
+              m = bpy.data.materials.new(name)
+              m.use_nodes = True
+              bsdf = m.node_tree.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = color
+              bsdf.inputs["Roughness"].default_value = rough
+              bsdf.inputs["Metallic"].default_value = metal
+              if "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = coat
+              if emit is not None and emit_str > 0:
+                  bsdf.inputs["Emission Color"].default_value = emit
+                  bsdf.inputs["Emission Strength"].default_value = emit_str
+              return m
+
+          def make_patina_copper_mat():
+              m = bpy.data.materials.new("CopperPatina")
+              m.use_nodes = True
+              nt = m.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              tc = nt.nodes.new("ShaderNodeTexCoord")
+              ns = nt.nodes.new("ShaderNodeTexNoise")
+              ns.inputs["Scale"].default_value = 9.0
+              ns.inputs["Detail"].default_value = 8.0
+              rmp = nt.nodes.new("ShaderNodeValToRGB")
+              rmp.color_ramp.elements[0].position = 0.30
+              rmp.color_ramp.elements[0].color = (0.04, 0.24, 0.22, 1)
+              rmp.color_ramp.elements[1].position = 0.68
+              rmp.color_ramp.elements[1].color = (0.14, 0.48, 0.38, 1)
+              bsdf.inputs["Metallic"].default_value = 0.68
+              bsdf.inputs["Roughness"].default_value = 0.34
+              nt.links.new(tc.outputs["Object"], ns.inputs["Vector"])
+              nt.links.new(ns.outputs["Fac"], rmp.inputs["Fac"])
+              nt.links.new(rmp.outputs["Color"], bsdf.inputs["Base Color"])
+              return m
+
+          def make_asphalt_mat():
+              m = bpy.data.materials.new("WeatheredAsphalt")
+              m.use_nodes = True
+              nt = m.node_tree
+              bsdf = nt.nodes.get("Principled BSDF")
+              tc = nt.nodes.new("ShaderNodeTexCoord")
+              ns = nt.nodes.new("ShaderNodeTexNoise")
+              ns.inputs["Scale"].default_value = 26.0
+              ns.inputs["Detail"].default_value = 10.0
+              rmp = nt.nodes.new("ShaderNodeValToRGB")
+              rmp.color_ramp.elements[0].position = 0.35
+              rmp.color_ramp.elements[0].color = (0.045, 0.048, 0.055, 1)
+              rmp.color_ramp.elements[1].position = 0.72
+              rmp.color_ramp.elements[1].color = (0.12, 0.125, 0.14, 1)
+              bsdf.inputs["Roughness"].default_value = 0.52
+              if "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = 0.12
+              nt.links.new(tc.outputs["Object"], ns.inputs["Vector"])
+              nt.links.new(ns.outputs["Fac"], rmp.inputs["Fac"])
+              nt.links.new(rmp.outputs["Color"], bsdf.inputs["Base Color"])
+              return m
+
+          def box(name, loc, scale, mat, rot=(0,0,0), bevel=0.0):
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc, rotation=rot)
+              o = bpy.context.active_object
+              o.name = name
+              o.scale = scale
+              if mat:
+                  o.data.materials.append(mat)
+              if bevel > 0:
+                  mod = o.modifiers.new("Bevel", "BEVEL")
+                  mod.width = bevel
+                  mod.segments = 2
+              return o
+
+          def cyl(name, loc, r, d, mat, rot=(0,0,0), verts=18):
+              bpy.ops.mesh.primitive_cylinder_add(vertices=verts, radius=r, depth=d, location=loc, rotation=rot)
+              o = bpy.context.active_object
+              o.name = name
+              if mat:
+                  o.data.materials.append(mat)
+              return o
+
+          def sph(name, loc, r, mat, scale=(1,1,1), segs=20, rings=12):
+              bpy.ops.mesh.primitive_uv_sphere_add(segments=segs, ring_count=rings, radius=r, location=loc)
+              o = bpy.context.active_object
+              o.name = name
+              o.scale = scale
+              if mat:
+                  o.data.materials.append(mat)
+              bpy.ops.object.shade_smooth()
+              return o
+
+          def build_city():
+              clear_scene()
+              m_ground = make_mat("Ground", (0.14, 0.21, 0.13, 1), rough=0.95)
+              m_asph = make_asphalt_mat()
+              m_pave = make_mat("Paving", (0.58, 0.52, 0.44, 1), rough=0.84)
+              m_grass = make_mat("Grass", (0.15, 0.34, 0.14, 1), rough=0.96)
+              m_white = make_mat("WhiteWall", (0.86, 0.84, 0.79, 1), rough=0.68)
+              m_patina = make_patina_copper_mat()
+              m_gold = make_mat("GoldMetal", (0.86, 0.62, 0.14, 1), rough=0.22, metal=0.92)
+              m_steel = make_mat("SteelMetal", (0.34, 0.39, 0.46, 1), rough=0.28, metal=0.86)
+              m_roof = make_mat("Terracotta", (0.48, 0.17, 0.09, 1), rough=0.78)
+              m_zinc = make_mat("ZincRoof", (0.36, 0.39, 0.44, 1), rough=0.45, metal=0.72)
+              m_wood = make_mat("Wood", (0.24, 0.13, 0.06, 1), rough=0.84)
+              m_orange = make_mat("OrangeTrunk", (0.82, 0.28, 0.04, 1), rough=0.82)
+              m_leaf1 = make_mat("Leaf1", (0.09, 0.25, 0.10, 1), rough=0.86)
+              m_leaf2 = make_mat("Leaf2", (0.15, 0.34, 0.13, 1), rough=0.84)
+              m_water = make_mat("Water", (0.03, 0.26, 0.46, 1), rough=0.10, metal=0.20, coat=1.0)
+              m_black = make_mat("CurbBlack", (0.08, 0.09, 0.11, 1), rough=0.80)
+              m_guide = make_mat("GuideYellow", (0.94, 0.74, 0.06, 1), rough=0.60)
+              m_roll = make_mat("RollingDoor", (0.28, 0.32, 0.36, 1), rough=0.38, metal=0.78)
+              m_win_em = make_mat("WinGlow", (1.0, 0.85, 0.55, 1), emit=(1.0, 0.72, 0.32, 1), emit_str=1.6)
+              plaster_mats = [
+                  make_mat(f"Plaster_{i}", c, rough=0.78) for i, c in enumerate([
+                      (0.84, 0.74, 0.58, 1), (0.82, 0.64, 0.62, 1), (0.64, 0.74, 0.82, 1),
+                      (0.66, 0.78, 0.68, 1), (0.76, 0.70, 0.80, 1), (0.84, 0.72, 0.56, 1),
+                  ])
+              ]
+
+              # Ground plane
+              box("GroundBase", (0, 0, -0.5), (1400, 1400, 1.0), m_ground)
+
+              # Road network (Y = North, -Y = South, X = East, -X = West)
+              box("Road_North", (0, 56, 0.05), (520, 14, 0.14), m_asph)
+              box("Road_South", (0, -56, 0.05), (540, 14, 0.14), m_asph)
+              box("Road_East", (62, 0, 0.05), (14, 520, 0.14), m_asph)
+              box("Road_West", (-62, 0, 0.05), (14, 520, 0.14), m_asph)
+              box("Road_East2", (156, 0, 0.05), (10, 480, 0.14), m_asph)
+              box("Road_North2", (0, 142, 0.05), (480, 10, 0.14), m_asph)
+              box("Road_South2", (0, -146, 0.05), (480, 10, 0.14), m_asph)
+
+              # Dashed lane markings
+              m_dash = make_mat("LaneDash", (0.94, 0.86, 0.42, 1), rough=0.7)
+              for x in range(-220, 221, 9):
+                  box(f"DashN_{x}", (x, 56, 0.14), (3.4, 0.32, 0.03), m_dash)
+                  box(f"DashS_{x}", (x, -56, 0.14), (3.4, 0.32, 0.03), m_dash)
+              for y in range(-220, 221, 9):
+                  box(f"DashE_{y}", (62, y, 0.14), (0.32, 3.4, 0.03), m_dash)
+                  box(f"DashW_{y}", (-62, y, 0.14), (0.32, 3.4, 0.03), m_dash)
+
+              # Kali Asem river (West side)
+              box("KaliAsem", (-132, 20, 0.02), (24, 620, 0.08), m_water)
+              for bx in (-145, -119):
+                  box(f"Bank_{bx}", (bx, 20, 0.55), (2.6, 620, 1.4), m_black)
+
+              # ALUN-ALUN LUMAJANG (Center)
+              box("AlunAlun_Pave", (0, 0, 0.13), (108, 96, 0.26), m_pave)
+              for lx in (-26, 26):
+                  for ly in (-22, 22):
+                      box(f"Lawn_{lx}_{ly}", (lx, ly, 0.26), (36, 28, 0.16), m_grass)
+              cyl("Fountain_Basin", (0, 0, 0.6), 11.4, 1.0, m_white, verts=36)
+              cyl("Fountain_Water", (0, 0, 0.78), 10.0, 0.72, m_water, verts=36)
+              cyl("Fountain_Pillar", (0, 0, 2.5), 1.4, 4.4, m_gold, verts=20)
+              # PKL tents
+              tent_cols = [(0.05,0.42,0.82,1), (0.82,0.16,0.14,1), (0.10,0.58,0.24,1), (0.86,0.52,0.06,1)]
+              for i in range(6):
+                  tx = -40 + i * 16
+                  bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=3.2, radius2=0.2, depth=1.6, location=(tx, -44, 3.2), rotation=(0,0,math.pi/4))
+                  bpy.context.active_object.data.materials.append(make_mat(f"Tent_{i}", tent_cols[i % 4], rough=0.72))
+                  box(f"Tbl_{i}", (tx, -44, 0.8), (3.4, 1.4, 0.9), m_wood)
+
+              # MASJID AGUNG KH. ANAS MAHFUDZ (West, -X)
+              mx, my = -92, 0
+              box("Masjid_Plinth", (mx, my, 0.65), (38, 48, 1.3), m_pave)
+              box("Masjid_Body", (mx - 1.5, my, 7.1), (30, 38, 11.8), m_white, bevel=0.15)
+              box("Masjid_Cornice", (mx - 1.5, my, 13.1), (31.4, 39.4, 0.7), m_gold)
+              box("Masjid_Porch", (mx + 14.6, my, 4.9), (6.5, 28, 7.4), m_white)
+              cyl("Masjid_Drum", (mx - 1.5, my, 13.8), 9.4, 2.4, m_white, verts=32)
+              sph("Masjid_Dome", (mx - 1.5, my, 14.5), 9.4, m_patina, scale=(1,1,0.88), segs=32, rings=18)
+              cyl("Masjid_Finial", (mx - 1.5, my, 24.5), 0.25, 3.8, m_gold, verts=12)
+              for dx in (-12, 9):
+                  for dy in (-14, 14):
+                      sph(f"Masjid_SD_{dx}_{dy}", (mx + dx, my + dy, 13.5), 3.6, m_patina, scale=(1,1,0.85), segs=20, rings=12)
+              for ty in (-20, 20):
+                  cyl(f"Minaret_{ty}", (mx + 14.5, my + ty, 16.0), 1.85, 32, m_white, verts=16)
+                  cyl(f"MinBalc1_{ty}", (mx + 14.5, my + ty, 24.5), 2.55, 1.0, m_gold, verts=16)
+                  cyl(f"MinBalc2_{ty}", (mx + 14.5, my + ty, 28.6), 2.35, 1.0, m_gold, verts=16)
+                  sph(f"MinCap_{ty}", (mx + 14.5, my + ty, 31.8), 1.9, m_patina, segs=16, rings=10)
+              for wy in range(-12, 13, 6):
+                  box(f"Masjid_Win_{wy}", (mx + 13.6, wy, 9.5), (0.4, 2.2, 3.8), m_win_em)
+
+              # PENDOPO ARYA WIRARAJA (North, +Y)
+              px, py = 0, 86
+              box("Pendopo_Base", (px, py, 0.75), (42, 30, 1.5), m_pave)
+              for cx in (-15, -7.5, 0, 7.5, 15):
+                  for cy in (-10, 10):
+                      cyl(f"PenCol_{cx}_{cy}", (px + cx, py + cy, 4.4), 0.45, 6.2, m_wood, verts=12)
+              bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=24.5, radius2=7.2, depth=5.4, location=(px, py, 9.8), rotation=(0,0,math.pi/4))
+              r1 = bpy.context.active_object; r1.scale = (1.22, 0.92, 1.0); r1.data.materials.append(m_roof)
+              bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=12.8, radius2=0.8, depth=5.6, location=(px, py, 14.4), rotation=(0,0,math.pi/4))
+              r2 = bpy.context.active_object; r2.scale = (1.2, 0.88, 1.0); r2.data.materials.append(m_roof)
+              box("Pendopo_Ridge", (px, py, 17.3), (8.5, 0.55, 0.55), m_gold)
+              cyl("FlagPole", (px, py - 19, 7.5), 0.14, 15, m_steel, verts=10)
+              box("FlagRed", (px + 2.2, py - 19, 14.2), (4.4, 0.12, 1.15), make_mat("FlagR", (0.88,0.12,0.10,1)))
+              box("FlagWhite", (px + 2.2, py - 19, 13.05), (4.4, 0.12, 1.15), m_white)
+
+              # JEMBATAN PELANGI LUMAJANG (Northwest crossing Kali Asem)
+              bx, by = -132, 56
+              box("Bridge_Deck", (bx, by, 0.3), (36, 16, 0.6), m_asph)
+              led_mats = []
+              arch_cols = [(0.18,0.45,1.0,1), (0.55,0.22,1.0,1), (0.95,0.22,0.58,1), (1.0,0.18,0.18,1), (0.98,0.58,0.08,1), (0.14,0.82,0.34,1)]
+              for i in range(6):
+                  ax = bx - 14 + i * 5.6
+                  lm = make_mat(f"BridgeLED_{i}", arch_cols[i], emit=arch_cols[i], emit_str=2.2)
+                  led_mats.append(lm)
+                  for s in range(14):
+                      t0 = s / 14.0
+                      t1 = (s + 1) / 14.0
+                      tm = (t0 + t1) * 0.5
+                      yy = by + (tm - 0.5) * 15.6
+                      zz = math.sin(tm * math.pi) * 11.4 + 0.6
+                      ang = math.atan2(math.cos(tm * math.pi) * 11.4 * math.pi, 15.6)
+                      cyl(f"BArch_{i}_{s}", (ax, yy, zz), 0.38, 1.8, m_steel, rot=(math.pi/2 - ang, 0, 0), verts=10)
+                      sph(f"BLed_{i}_{s}", (ax, yy, zz - 0.25), 0.24, lm, segs=8, rings=6)
+              for ry in (by - 7.6, by + 7.6):
+                  for rx in range(int(bx - 16), int(bx + 17), 3):
+                      cm = make_mat("BRailBlue", (0.10, 0.28, 0.78, 1)) if (rx // 3) % 2 == 0 else m_white
+                      box(f"BRail_{ry}_{rx}", (rx, ry, 1.0), (2.9, 0.65, 1.2), cm)
+
+              # RUKO JL. PB SUDIRMAN (East side)
+              for i in range(10):
+                  ry = -140 + i * 31
+                  if abs(ry - 56) < 16 or abs(ry + 56) < 16:
+                      continue
+                  h = 12.8 if i % 3 == 0 else 9.6
+                  box(f"RukoE_{i}", (81, ry, h * 0.5), (10.5, 12.5, h), plaster_mats[i % len(plaster_mats)], bevel=0.12)
+                  box(f"RollE_{i}", (75.6, ry, 1.9), (0.3, 8.2, 3.6), m_roll)
+                  box(f"AwnE_{i}", (74.2, ry, 4.1), (3.0, 10.8, 0.25), m_steel, rot=(0, -0.22, 0))
+                  box(f"WinE1_{i}", (75.6, ry - 2.6, 7.6), (0.25, 2.2, 1.9), m_win_em)
+                  box(f"WinE2_{i}", (75.6, ry + 2.6, 7.6), (0.25, 2.2, 1.9), m_win_em)
+              box("GuideBlock_PB", (72.5, 0, 0.16), (0.9, 92, 0.08), m_guide)
+
+              # DENSE KAMPUNG & KOTA (~180 buildings)
+              b_idx = 0
+              for gx in range(-235, 236, 19):
+                  for gy in range(-195, 196, 18):
+                      px_ = gx + random.uniform(-2.0, 2.0)
+                      py_ = gy + random.uniform(-2.0, 2.0)
+                      if abs(px_) < 72 and abs(py_) < 66: continue
+                      if -118 < px_ < -70 and abs(py_) < 32: continue
+                      if abs(px_) < 28 and 66 < py_ < 110: continue
+                      if -152 < px_ < -112: continue
+                      if abs(py_ - 56) < 13 or abs(py_ + 56) < 13: continue
+                      if abs(px_ - 62) < 14 or abs(px_ + 62) < 13: continue
+                      if abs(px_ - 156) < 12 or abs(py_ - 142) < 12 or abs(py_ + 146) < 12: continue
+                      if 72 < px_ < 92: continue
+                      if random.random() < 0.14: continue
+                      w = random.uniform(8.5, 13.5)
+                      d = random.uniform(7.5, 12.5)
+                      h = random.uniform(4.8, 9.6)
+                      box(f"House_{b_idx}", (px_, py_, h * 0.5), (w, d, h), plaster_mats[b_idx % len(plaster_mats)])
+                      if b_idx % 4 == 0:
+                          box(f"Zinc_{b_idx}", (px_, py_, h + 0.35), (w + 0.6, d + 0.6, 0.7), m_zinc)
+                      else:
+                          bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=max(w, d) * 0.76, radius2=0.5, depth=3.2, location=(px_, py_, h + 1.55), rotation=(0,0,math.pi/4))
+                          rf = bpy.context.active_object
+                          rf.scale = (w / max(w, d), d / max(w, d), 1.0)
+                          rf.data.materials.append(m_roof)
+                      b_idx += 1
+
+              # DENSE VEGETATION (Alun-Alun + orange-trunked PB Sudirman + Kali Asem)
+              def add_tree(tx, ty, orange=False, sc=1.0):
+                  if orange:
+                      cyl(f"TrO_{tx}_{ty}", (tx, ty, 1.0 * sc), 0.36 * sc, 2.0 * sc, m_orange, verts=8)
+                  cyl(f"Tr_{tx}_{ty}", (tx, ty, (3.1 if orange else 2.1) * sc), 0.32 * sc, (2.5 if orange else 4.2) * sc, m_wood, verts=8)
+                  sph(f"Lf1_{tx}_{ty}", (tx, ty, 5.4 * sc), 2.9 * sc, m_leaf1, scale=(1.15,1.15,0.78), segs=12, rings=8)
+                  sph(f"Lf2_{tx}_{ty}", (tx + 1.2 * sc, ty - 0.5 * sc, 6.4 * sc), 2.1 * sc, m_leaf2, segs=10, rings=7)
+
+              for tx, ty in ((-44,36),(-22,36),(22,36),(44,36),(-44,-36),(-22,-36),(22,-36),(44,-36),(-44,0),(44,0)):
+                  add_tree(tx, ty, False, random.uniform(0.95, 1.25))
+              for ty in range(-175, 176, 30):
+                  if abs(ty - 56) < 16 or abs(ty + 56) < 16: continue
+                  add_tree(71.5, ty, True, 0.95)
+                  add_tree(-117, ty, False, random.uniform(0.85, 1.15))
+                  add_tree(-147, ty, False, random.uniform(0.85, 1.15))
+
+              # GUNUNG SEMERU (West horizon, -X)
+              m_sem = make_mat("Semeru", (0.20, 0.24, 0.30, 1), rough=0.96)
+              bpy.ops.mesh.primitive_cone_add(vertices=36, radius1=320, radius2=28, depth=260, location=(-640, 80, 118))
+              bpy.context.active_object.data.materials.append(m_sem)
+              bpy.ops.mesh.primitive_cone_add(vertices=28, radius1=210, radius2=24, depth=150, location=(-590, -160, 68))
+              bpy.context.active_object.data.materials.append(m_sem)
+
+              return led_mats, m_win_em
+
+          def setup_cam(loc, target, lens=28.0):
+              cd = bpy.data.cameras.new("Cam")
+              cam = bpy.data.objects.new("Cam", cd)
+              bpy.context.collection.objects.link(cam)
+              cam.location = Vector(loc)
+              d = Vector(target) - Vector(loc)
+              cam.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+              cam.data.lens = lens
+              cam.data.clip_end = 2500.0
+              bpy.context.scene.camera = cam
+
+          def configure_render(samples=36, w=1280, h=720):
+              sc = bpy.context.scene
+              sc.render.engine = "CYCLES"
+              sc.cycles.device = "CPU"
+              sc.cycles.samples = samples
+              sc.cycles.use_denoising = True
+              sc.cycles.use_adaptive_sampling = True
+              sc.render.resolution_x = w
+              sc.render.resolution_y = h
+              sc.render.resolution_percentage = 100
+              sc.render.image_settings.file_format = "JPEG"
+              sc.render.image_settings.quality = 92
+              sc.view_settings.view_transform = "AgX"
+
+          def set_lighting(mode):
+              sc = bpy.context.scene
+              for o in list(bpy.data.objects):
+                  if o.type == "LIGHT":
+                      bpy.data.objects.remove(o, do_unlink=True)
+              w = bpy.data.worlds.get("World") or bpy.data.worlds.new("World")
+              sc.world = w
+              w.use_nodes = True
+              bg = w.node_tree.nodes.get("Background")
+              if mode == "golden":
+                  bg.inputs["Color"].default_value = (0.78, 0.44, 0.28, 1)
+                  bg.inputs["Strength"].default_value = 0.85
+                  bpy.ops.object.light_add(type="SUN", location=(-180, 40, 120), rotation=(math.radians(74), 0, math.radians(-105)))
+                  s = bpy.context.active_object; s.data.energy = 4.2; s.data.color = (1.0, 0.72, 0.42)
+              elif mode == "night":
+                  bg.inputs["Color"].default_value = (0.02, 0.04, 0.09, 1)
+                  bg.inputs["Strength"].default_value = 0.55
+                  bpy.ops.object.light_add(type="SUN", location=(-90, 90, 150), rotation=(math.radians(48), 0, math.radians(-45)))
+                  s = bpy.context.active_object; s.data.energy = 0.75; s.data.color = (0.45, 0.62, 1.0)
+                  for lx, ly in ((-132,56),(0,0),(-92,0),(0,86),(74,0)):
+                      bpy.ops.object.light_add(type="POINT", location=(lx, ly, 16))
+                      p = bpy.context.active_object; p.data.energy = 12000; p.data.color = (1.0, 0.72, 0.36); p.data.shadow_soft_size = 4.0
+              else:
+                  bg.inputs["Color"].default_value = (0.72, 0.75, 0.80, 1)
+                  bg.inputs["Strength"].default_value = 1.0
+                  bpy.ops.object.light_add(type="SUN", location=(120, -120, 180), rotation=(math.radians(52), 0, math.radians(38)))
+                  s = bpy.context.active_object; s.data.energy = 2.8; s.data.color = (1.0, 0.98, 0.94)
+
+          led_mats, m_win_em = build_city()
+          setup_cam((168, -162, 118), (-22, 18, 6), lens=28.0)
+
+          # 1. CLAY MODEL PASS
+          configure_render(samples=20)
+          set_lighting("clay")
+          m_clay = make_mat("ClayOverride", (0.82, 0.80, 0.76, 1), rough=0.88)
+          bpy.context.scene.view_layers[0].material_override = m_clay
+          bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_01_clay.jpg")
+          bpy.ops.render.render(write_still=True)
+
+          # 2. WIREFRAME TOPOLOGY PASS
+          m_wire = bpy.data.materials.new("WireOverride")
+          m_wire.use_nodes = True
+          nt = m_wire.node_tree
+          nt.nodes.clear()
+          wf = nt.nodes.new("ShaderNodeWireframe")
+          wf.inputs["Size"].default_value = 0.08
+          mix = nt.nodes.new("ShaderNodeMixShader")
+          bg1 = nt.nodes.new("ShaderNodeBackground"); bg1.inputs["Color"].default_value = (0.04, 0.06, 0.10, 1)
+          bg2 = nt.nodes.new("ShaderNodeBackground"); bg2.inputs["Color"].default_value = (0.22, 0.78, 1.0, 1); bg2.inputs["Strength"].default_value = 1.6
+          out = nt.nodes.new("ShaderNodeOutputMaterial")
+          nt.links.new(wf.outputs["Fac"], mix.inputs["Fac"])
+          nt.links.new(bg1.outputs["Background"], mix.inputs[1])
+          nt.links.new(bg2.outputs["Background"], mix.inputs[2])
+          nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+          bpy.context.scene.view_layers[0].material_override = m_wire
+          configure_render(samples=12)
+          bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_02_wireframe.jpg")
+          bpy.ops.render.render(write_still=True)
+
+          # 3. 8-LAYER GOLDEN HOUR PBR CYCLES
+          bpy.context.scene.view_layers[0].material_override = None
+          for lm in led_mats:
+              lm.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 1.4
+          m_win_em.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 1.2
+          configure_render(samples=36)
+          set_lighting("golden")
+          bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_03_golden_hour.jpg")
+          bpy.ops.render.render(write_still=True)
+
+          # 4. NIGHT / BLUE HOUR PASS (Jembatan Pelangi LED hidup)
+          for lm in led_mats:
+              lm.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 8.5
+          m_win_em.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 4.2
+          configure_render(samples=36)
+          set_lighting("night")
+          bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_04_malam.jpg")
+          bpy.ops.render.render(write_still=True)
+
+          print("Done all 4 Blender 4.5 Cycles passes!")
+          EOF
+          python3 render_lumajang_8layer.py
+          ls -lh out_lumajang/
+
+      - name: Commit renders to qa/ [skip ci]
+        run: |
+          mkdir -p qa
+          cp out_lumajang/*.jpg qa/
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add qa/lumajang_*.jpg
+          git commit -m "Add Blender 4.5 Cycles 8-layer Kota Lumajang renders [skip ci]" || true
+          git push
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumajang-8layer-blender45
+          path: out_lumajang/*.jpg
