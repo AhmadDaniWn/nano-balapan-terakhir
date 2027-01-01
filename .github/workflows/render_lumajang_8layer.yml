@@ -162,22 +162,22 @@ jobs:
               box("GroundBase", (0, 0, -0.5), (1400, 1400, 1.0), m_ground)
 
               # Road network (Y = North, -Y = South, X = East, -X = West)
-              box("Road_North", (0, 56, 0.05), (520, 14, 0.14), m_asph)
-              box("Road_South", (0, -56, 0.05), (540, 14, 0.14), m_asph)
+              box("Road_North", (0, 56, 0.062), (520, 14, 0.14), m_asph)
+              box("Road_South", (0, -56, 0.062), (540, 14, 0.14), m_asph)
               box("Road_East", (62, 0, 0.05), (14, 520, 0.14), m_asph)
               box("Road_West", (-62, 0, 0.05), (14, 520, 0.14), m_asph)
               box("Road_East2", (156, 0, 0.05), (10, 480, 0.14), m_asph)
-              box("Road_North2", (0, 142, 0.05), (480, 10, 0.14), m_asph)
-              box("Road_South2", (0, -146, 0.05), (480, 10, 0.14), m_asph)
+              box("Road_North2", (0, 142, 0.062), (480, 10, 0.14), m_asph)
+              box("Road_South2", (0, -146, 0.062), (480, 10, 0.14), m_asph)
 
               # Dashed lane markings
               m_dash = make_mat("LaneDash", (0.94, 0.86, 0.42, 1), rough=0.7)
               for x in range(-220, 221, 9):
-                  box(f"DashN_{x}", (x, 56, 0.14), (3.4, 0.32, 0.03), m_dash)
-                  box(f"DashS_{x}", (x, -56, 0.14), (3.4, 0.32, 0.03), m_dash)
+                  box(f"DashN_{x}", (x, 56, 0.156), (3.4, 0.32, 0.02), m_dash)
+                  box(f"DashS_{x}", (x, -56, 0.156), (3.4, 0.32, 0.02), m_dash)
               for y in range(-220, 221, 9):
-                  box(f"DashE_{y}", (62, y, 0.14), (0.32, 3.4, 0.03), m_dash)
-                  box(f"DashW_{y}", (-62, y, 0.14), (0.32, 3.4, 0.03), m_dash)
+                  box(f"DashE_{y}", (62, y, 0.142), (0.32, 3.4, 0.02), m_dash)
+                  box(f"DashW_{y}", (-62, y, 0.142), (0.32, 3.4, 0.02), m_dash)
 
               # Kali Asem river (West side)
               box("KaliAsem", (-132, 20, 0.02), (24, 620, 0.08), m_water)
@@ -203,7 +203,7 @@ jobs:
               # MASJID AGUNG KH. ANAS MAHFUDZ (West, -X)
               mx, my = -92, 0
               box("Masjid_Plinth", (mx, my, 0.65), (38, 48, 1.3), m_pave)
-              box("Masjid_Body", (mx - 1.5, my, 7.1), (30, 38, 11.8), m_white, bevel=0.15)
+              box("Masjid_Body", (mx - 1.5, my, 7.1), (30, 38, 11.8), m_white)
               box("Masjid_Cornice", (mx - 1.5, my, 13.1), (31.4, 39.4, 0.7), m_gold)
               box("Masjid_Porch", (mx + 14.6, my, 4.9), (6.5, 28, 7.4), m_white)
               cyl("Masjid_Drum", (mx - 1.5, my, 13.8), 9.4, 2.4, m_white, verts=32)
@@ -252,7 +252,7 @@ jobs:
                       zz = math.sin(tm * math.pi) * 11.4 + 0.6
                       ang = math.atan2(math.cos(tm * math.pi) * 11.4 * math.pi, 15.6)
                       cyl(f"BArch_{i}_{s}", (ax, yy, zz), 0.38, 1.8, m_steel, rot=(math.pi/2 - ang, 0, 0), verts=10)
-                      sph(f"BLed_{i}_{s}", (ax, yy, zz - 0.25), 0.24, lm, segs=8, rings=6)
+                      sph(f"BLed_{i}_{s}", (ax, yy, zz - 0.25), 0.34, lm, segs=10, rings=6)
               for ry in (by - 7.6, by + 7.6):
                   for rx in range(int(bx - 16), int(bx + 17), 3):
                       cm = make_mat("BRailBlue", (0.10, 0.28, 0.78, 1)) if (rx // 3) % 2 == 0 else m_white
@@ -264,11 +264,16 @@ jobs:
                   if abs(ry - 56) < 16 or abs(ry + 56) < 16:
                       continue
                   h = 12.8 if i % 3 == 0 else 9.6
-                  box(f"RukoE_{i}", (81, ry, h * 0.5), (10.5, 12.5, h), plaster_mats[i % len(plaster_mats)], bevel=0.12)
-                  box(f"RollE_{i}", (75.6, ry, 1.9), (0.3, 8.2, 3.6), m_roll)
-                  box(f"AwnE_{i}", (74.2, ry, 4.1), (3.0, 10.8, 0.25), m_steel, rot=(0, -0.22, 0))
-                  box(f"WinE1_{i}", (75.6, ry - 2.6, 7.6), (0.25, 2.2, 1.9), m_win_em)
-                  box(f"WinE2_{i}", (75.6, ry + 2.6, 7.6), (0.25, 2.2, 1.9), m_win_em)
+                  box(f"RukoE_{i}", (81, ry, h * 0.5), (10.5, 12.5, h), plaster_mats[i % len(plaster_mats)])
+                  box(f"RukoParapet_{i}", (81, ry, h + 0.3), (10.9, 12.9, 0.6), m_steel)
+                  box(f"RollE_{i}", (75.58, ry, 1.9), (0.32, 8.4, 3.6), m_roll)
+                  box(f"AwnE_{i}", (74.1, ry, 4.1), (3.2, 11.2, 0.24), m_steel, rot=(0, -0.22, 0))
+                  box(f"SignE_{i}", (75.42, ry, 5.15), (0.28, 7.6, 1.15), m_gold if i % 2 == 0 else make_mat(f"SignCol_{i}", (0.12, 0.28, 0.58, 1), rough=0.45))
+                  box(f"WinE1_{i}", (75.58, ry - 2.7, 7.5), (0.28, 2.4, 1.95), m_win_em)
+                  box(f"WinE2_{i}", (75.58, ry + 2.7, 7.5), (0.28, 2.4, 1.95), m_win_em)
+                  box(f"ACE_{i}", (75.35, ry + 4.4, 6.8), (0.55, 1.1, 0.75), m_white)
+                  if i % 2 == 0:
+                      cyl(f"Toren_{i}", (81.5, ry - 2.0, h + 1.4), 0.9, 1.8, m_orange, verts=12)
               box("GuideBlock_PB", (72.5, 0, 0.16), (0.9, 92, 0.08), m_guide)
 
               # DENSE KAMPUNG & KOTA (~180 buildings)
@@ -317,10 +322,12 @@ jobs:
 
               # GUNUNG SEMERU (West horizon, -X)
               m_sem = make_mat("Semeru", (0.20, 0.24, 0.30, 1), rough=0.96)
-              bpy.ops.mesh.primitive_cone_add(vertices=36, radius1=320, radius2=28, depth=260, location=(-640, 80, 118))
+              bpy.ops.mesh.primitive_cone_add(vertices=48, radius1=340, radius2=26, depth=265, location=(-670, 80, 118))
               bpy.context.active_object.data.materials.append(m_sem)
-              bpy.ops.mesh.primitive_cone_add(vertices=28, radius1=210, radius2=24, depth=150, location=(-590, -160, 68))
+              bpy.ops.object.shade_smooth()
+              bpy.ops.mesh.primitive_cone_add(vertices=36, radius1=220, radius2=24, depth=150, location=(-620, -160, 68))
               bpy.context.active_object.data.materials.append(m_sem)
+              bpy.ops.object.shade_smooth()
 
               return led_mats, m_win_em
 
@@ -413,7 +420,7 @@ jobs:
           for lm in led_mats:
               lm.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 1.4
           m_win_em.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 1.2
-          configure_render(samples=36)
+          configure_render(samples=48)
           set_lighting("golden")
           bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_03_golden_hour.jpg")
           bpy.ops.render.render(write_still=True)
@@ -422,12 +429,35 @@ jobs:
           for lm in led_mats:
               lm.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 8.5
           m_win_em.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 4.2
-          configure_render(samples=36)
+          configure_render(samples=48)
           set_lighting("night")
           bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_04_malam.jpg")
           bpy.ops.render.render(write_still=True)
 
-          print("Done all 4 Blender 4.5 Cycles passes!")
+          # 5. HERO CLOSE-UP — Jembatan Pelangi & Masjid Agung (Malam)
+          for o in list(bpy.data.objects):
+              if o.type == "CAMERA":
+                  bpy.data.objects.remove(o, do_unlink=True)
+          setup_cam((-94, 42, 6.2), (-132, 56, 5.2), lens=26.0)
+          configure_render(samples=48)
+          set_lighting("night")
+          bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_05_hero_jembatan.jpg")
+          bpy.ops.render.render(write_still=True)
+
+          # 6. HERO STREET VIEW — Koridor Ruko Jl. PB Sudirman (Golden Hour)
+          for o in list(bpy.data.objects):
+              if o.type == "CAMERA":
+                  bpy.data.objects.remove(o, do_unlink=True)
+          setup_cam((58, -48, 4.4), (74, 24, 4.6), lens=28.0)
+          for lm in led_mats:
+              lm.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 1.6
+          m_win_em.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 1.4
+          configure_render(samples=48)
+          set_lighting("golden")
+          bpy.context.scene.render.filepath = os.path.abspath("out_lumajang/lumajang_06_hero_sudirman.jpg")
+          bpy.ops.render.render(write_still=True)
+
+          print("Done all 6 Blender 4.5 Cycles passes!")
           EOF
           python3 render_lumajang_8layer.py
           ls -lh out_lumajang/
