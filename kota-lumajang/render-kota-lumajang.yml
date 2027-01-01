@@ -1,0 +1,40 @@
+name: Render Kota Lumajang
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "kota-lumajang/**"
+      - ".github/workflows/render-kota-lumajang.yml"
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+          blender --version
+      - name: Render kota Lumajang
+        run: |
+          mkdir -p kota-lumajang/out
+          sed -i "s|os.path.expanduser(\"~/workspace/lumajang\")|os.path.join(os.getcwd(), 'kota-lumajang', 'out')|" kota-lumajang/lumajang.py
+          blender -b --factory-startup --python-exit-code 1 -P kota-lumajang/lumajang.py
+          ls -lh kota-lumajang/out
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kota-lumajang-render
+          path: kota-lumajang/out/
+      - name: Commit hasil render
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          cp kota-lumajang/out/kota_lumajang.png kota-lumajang/kota_lumajang.png
+          git add kota-lumajang/kota_lumajang.png
+          git diff --cached --quiet || git commit -m "render: kota Lumajang (Actions)"
+          git push
