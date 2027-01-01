@@ -1,0 +1,389 @@
+name: lumajang-osm-real-aerial-blender45
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/render_lumajang_osm_real.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Blender 4.5 (bpy), Pillow, NumPy, Requests
+        run: |
+          pip install --quiet "bpy==4.5.*" pillow numpy requests
+
+      - name: Fetch Real OpenStreetMap Kota Lumajang (Overpass API)
+        run: |
+          python3 - << 'EOF'
+          import json, requests
+          CENTER_LAT, CENTER_LON = -8.13522, 113.22444
+          RADIUS = 950
+          query = f"""
+          [out:json][timeout:45];
+          (
+            way["building"](around:{RADIUS},{CENTER_LAT},{CENTER_LON});
+            way["highway"~"^(primary|secondary|tertiary|residential|unclassified|service)$"](around:{RADIUS},{CENTER_LAT},{CENTER_LON});
+            way["waterway"~"^(river|canal|stream)$"](around:{RADIUS},{CENTER_LAT},{CENTER_LON});
+          );
+          out geom;
+          """
+          mirrors = [
+              "https://overpass-api.de/api/interpreter",
+              "https://lz4.overpass-api.de/api/interpreter",
+              "https://overpass.kumi.systems/api/interpreter",
+          ]
+          headers = {"User-Agent": "lumajang-3d-blender-osm/1.0"}
+          saved = False
+          for url in mirrors:
+              try:
+                  print("Trying", url, flush=True)
+                  r = requests.post(url, data={"data": query}, headers=headers, timeout=60)
+                  if r.status_code == 200:
+                      data = r.json()
+                      elems = data.get("elements", [])
+                      if len(elems) > 100:
+                          with open("osm_lumajang.json", "w") as fp:
+                              json.dump(data, fp)
+                          nb = sum(1 for e in elems if "building" in e.get("tags", {}))
+                          nr = sum(1 for e in elems if "highway" in e.get("tags", {}))
+                          nw = sum(1 for e in elems if "waterway" in e.get("tags", {}))
+                          print(f"SUCCESS from {url}: buildings={nb}, roads={nr}, waterways={nw}")
+                          saved = True
+                          break
+              except Exception as e:
+                  print("Mirror failed:", url, e)
+          if not saved:
+              print("WARNING: All Overpass mirrors failed, writing empty osm_lumajang.json")
+              open("osm_lumajang.json", "w").write('{"elements":[]}')
+          EOF
+
+      - name: Build & Render Real OSM Kota Lumajang (Blender 4.5 Cycles)
+        run: |
+          cat << 'EOF' > render_lumajang_osm.py
+          import bpy, bmesh, json, math, os, random
+          from mathutils import Vector
+
+          random.seed(813522)
+          CENTER_LAT, CENTER_LON = -8.13522, 113.22444
+          M_LAT = 110540.0
+          M_LON = 111320.0 * math.cos(math.radians(CENTER_LAT))
+          os.makedirs("out_osm", exist_ok=True)
+
+          def ll_to_xy(lat, lon):
+              return ((lon - CENTER_LON) * M_LON, (lat - CENTER_LAT) * M_LAT)
+
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+
+          def make_mat(name, color, rough=0.75, metal=0.0, coat=0.0, emit=None, emit_str=0.0):
+              if name in bpy.data.materials:
+                  return bpy.data.materials[name]
+              m = bpy.data.materials.new(name)
+              m.use_nodes = True
+              bsdf = m.node_tree.nodes.get("Principled BSDF")
+              bsdf.inputs["Base Color"].default_value = color
+              bsdf.inputs["Roughness"].default_value = rough
+              bsdf.inputs["Metallic"].default_value = metal
+              if "Coat Weight" in bsdf.inputs:
+                  bsdf.inputs["Coat Weight"].default_value = coat
+              if emit is not None and emit_str > 0:
+                  bsdf.inputs["Emission Color"].default_value = emit
+                  bsdf.inputs["Emission Strength"].default_value = emit_str
+              return m
+
+          m_ground = make_mat("Ground", (0.17, 0.27, 0.14, 1), rough=0.96)
+          m_road = make_mat("Road", (0.11, 0.12, 0.14, 1), rough=0.68)
+          m_water = make_mat("Water", (0.04, 0.28, 0.46, 1), rough=0.12, metal=0.2, coat=1.0)
+          m_grass = make_mat("Grass", (0.20, 0.42, 0.16, 1), rough=0.94)
+          m_pave = make_mat("Paving", (0.64, 0.60, 0.54, 1), rough=0.84)
+          m_white = make_mat("White", (0.86, 0.84, 0.80, 1), rough=0.72)
+          m_dome = make_mat("DomePatina", (0.14, 0.58, 0.52, 1), rough=0.32, metal=0.52)
+          m_gold = make_mat("Gold", (0.86, 0.64, 0.18, 1), rough=0.24, metal=0.88)
+          m_steel = make_mat("Steel", (0.36, 0.41, 0.48, 1), rough=0.32, metal=0.82)
+          m_leaf = make_mat("Leaf", (0.14, 0.34, 0.13, 1), rough=0.88)
+          m_wood = make_mat("Wood", (0.26, 0.15, 0.08, 1), rough=0.85)
+          m_roofs = [
+              make_mat("Roof_0", (0.48, 0.19, 0.11, 1), rough=0.80),
+              make_mat("Roof_1", (0.56, 0.24, 0.14, 1), rough=0.82),
+              make_mat("Roof_2", (0.38, 0.16, 0.10, 1), rough=0.84),
+              make_mat("Roof_3", (0.34, 0.37, 0.42, 1), rough=0.52, metal=0.58),  # zinc/metal
+          ]
+          m_walls = [
+              make_mat("Wall_0", (0.82, 0.78, 0.72, 1), rough=0.82),
+              make_mat("Wall_1", (0.76, 0.72, 0.65, 1), rough=0.82),
+              make_mat("Wall_2", (0.68, 0.72, 0.74, 1), rough=0.80),
+              make_mat("Wall_3", (0.80, 0.72, 0.66, 1), rough=0.82),
+          ]
+
+          # Textured terrain base plane
+          bpy.ops.mesh.primitive_plane_add(size=6500, location=(0, 0, -0.25))
+          gnd = bpy.context.active_object
+          gnd.data.materials.append(m_ground)
+
+          # Load real OSM elements
+          data = json.load(open("osm_lumajang.json"))
+          elems = data.get("elements", [])
+          print(f"Loaded {len(elems)} OSM elements", flush=True)
+
+          # Batch buildings into clean single meshes by material to avoid thousands of slow objects
+          bm_walls = bmesh.new()
+          bm_roofs = bmesh.new()
+          bm_roads = bmesh.new()
+          bm_water = bmesh.new()
+
+          def add_ribbon(bm, pts, width, z):
+              half = width * 0.5
+              for i in range(len(pts) - 1):
+                  x0, y0 = pts[i]
+                  x1, y1 = pts[i + 1]
+                  dx, dy = x1 - x0, y1 - y0
+                  ln = math.hypot(dx, dy)
+                  if ln < 0.4:
+                      continue
+                  nx, ny = -dy / ln * half, dx / ln * half
+                  try:
+                      v1 = bm.verts.new((x0 + nx, y0 + ny, z))
+                      v2 = bm.verts.new((x0 - nx, y0 - ny, z))
+                      v3 = bm.verts.new((x1 - nx, y1 - ny, z))
+                      v4 = bm.verts.new((x1 + nx, y1 + ny, z))
+                      bm.faces.new((v1, v2, v3, v4))
+                  except Exception:
+                      pass
+
+          def add_building_poly(pts, h, flat=False):
+              if len(pts) < 3:
+                  return
+              # Remove closing duplicate vertex
+              if math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 0.15:
+                  pts = pts[:-1]
+              if len(pts) < 3:
+                  return
+              # Skip Alun-Alun center plaza & Masjid hero footprint (we build hero landmarks)
+              cx = sum(p[0] for p in pts) / len(pts)
+              cy = sum(p[1] for p in pts) / len(pts)
+              if abs(cx) < 58 and abs(cy) < 52:
+                  return
+              if -125 < cx < -72 and abs(cy) < 32:
+                  return
+
+              n = len(pts)
+              base_vs = [bm_walls.verts.new((p[0], p[1], 0.0)) for p in pts]
+              top_vs = [bm_walls.verts.new((p[0], p[1], h)) for p in pts]
+              for i in range(n):
+                  j = (i + 1) % n
+                  try:
+                      bm_walls.faces.new((base_vs[i], base_vs[j], top_vs[j], top_vs[i]))
+                  except Exception:
+                      pass
+
+              # Clean pitched / hipped roof into bm_roofs (zero black inverted faces!)
+              r_base = [bm_roofs.verts.new((p[0], p[1], h)) for p in pts]
+              if flat or n > 6:
+                  try:
+                      f = bm_roofs.faces.new(r_base)
+                      if f.normal.z < 0:
+                          f.normal_flip()
+                  except Exception:
+                      pass
+              else:
+                  rh = h + min(4.2, max(1.6, 0.36 * math.sqrt(sum((p[0]-cx)**2 + (p[1]-cy)**2 for p in pts) / n)))
+                  apex = bm_roofs.verts.new((cx, cy, rh))
+                  for i in range(n):
+                      j = (i + 1) % n
+                      try:
+                          f = bm_roofs.faces.new((r_base[i], r_base[j], apex))
+                          if f.normal.z < 0:
+                              f.normal_flip()
+                      except Exception:
+                          pass
+
+          road_w = {
+              "primary": 11.5, "secondary": 9.0, "tertiary": 7.2,
+              "residential": 5.2, "unclassified": 4.8, "service": 3.8,
+          }
+          nb = nr = nw = 0
+          for el in elems:
+              geom = el.get("geometry")
+              if not geom or len(geom) < 2:
+                  continue
+              tags = el.get("tags", {})
+              pts = [ll_to_xy(pt["lat"], pt["lon"]) for pt in geom]
+              if "building" in tags and len(pts) >= 3:
+                  lv_s = str(tags.get("building:levels", "0")).split(";")[0]
+                  try:
+                      lv = float(lv_s)
+                  except Exception:
+                      lv = 0.0
+                  h = max(3.6, min(20.0, lv * 3.4 if lv > 0 else random.uniform(4.2, 8.8)))
+                  add_building_poly(pts, h, flat=(nb % 5 == 0))
+                  nb += 1
+              elif "highway" in tags:
+                  w = road_w.get(tags["highway"], 5.0)
+                  add_ribbon(bm_roads, pts, w, 0.08 + (0.04 if tags["highway"] in ("primary", "secondary") else 0.0))
+                  nr += 1
+              elif "waterway" in tags:
+                  w = 18.0 if tags["waterway"] == "river" else 8.0
+                  add_ribbon(bm_water, pts, w, -0.05)
+                  nw += 1
+
+          print(f"Built geometry: buildings={nb}, roads={nr}, waterways={nw}", flush=True)
+
+          def finalize_bm(bm, name, mat, recalc=True):
+              if recalc:
+                  bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+              me = bpy.data.meshes.new(name)
+              bm.to_mesh(me)
+              bm.free()
+              obj = bpy.data.objects.new(name, me)
+              obj.data.materials.append(mat)
+              bpy.context.collection.objects.link(obj)
+              return obj
+
+          finalize_bm(bm_walls, "OSM_Walls", m_walls[0])
+          finalize_bm(bm_roofs, "OSM_Roofs", m_roofs[0])
+          finalize_bm(bm_roads, "OSM_Roads", m_road, recalc=False)
+          finalize_bm(bm_water, "OSM_Water", m_water, recalc=False)
+
+          # ===== HERO ALUN-ALUN LUMAJANG (Diagonal X paths + central fountain) =====
+          def box(name, loc, scale, mat):
+              bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
+              o = bpy.context.active_object; o.name = name; o.scale = scale; o.data.materials.append(mat); return o
+
+          box("AlunAlun_Grass", (0, 0, 0.14), (112, 98, 0.28), m_grass)
+          box("Alun_PathNS", (0, 0, 0.29), (7.5, 98, 0.08), m_pave)
+          box("Alun_PathEW", (0, 0, 0.29), (112, 7.5, 0.08), m_pave)
+          for ang in (0.72, -0.72):
+              p = box(f"Alun_Diag_{ang}", (0, 0, 0.285), (144, 5.2, 0.08), m_pave)
+              p.rotation_euler = (0, 0, ang)
+          bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=10.5, depth=0.9, location=(0, 0, 0.55))
+          bpy.context.active_object.data.materials.append(m_white)
+          bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=9.2, depth=0.65, location=(0, 0, 0.78))
+          bpy.context.active_object.data.materials.append(m_water)
+          bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=1.2, depth=4.5, location=(0, 0, 2.5))
+          bpy.context.active_object.data.materials.append(m_gold)
+
+          # HERO MASJID AGUNG KH. ANAS MAHFUDZ (West of Alun-Alun)
+          mx, my = -94, 0
+          box("Masjid_Body", (mx, my, 6.2), (32, 42, 12.4), m_white)
+          bpy.ops.mesh.primitive_uv_sphere_add(segments=28, ring_count=16, radius=9.8, location=(mx, my, 12.6))
+          dm = bpy.context.active_object; dm.scale = (1, 1, 0.88); dm.data.materials.append(m_dome); bpy.ops.object.shade_smooth()
+          for ty in (-21, 21):
+              bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=1.9, depth=34, location=(mx + 15, my + ty, 17))
+              bpy.context.active_object.data.materials.append(m_white)
+              bpy.ops.mesh.primitive_uv_sphere_add(segments=14, ring_count=10, radius=2.1, location=(mx + 15, my + ty, 34))
+              bpy.context.active_object.data.materials.append(m_dome)
+
+          # HERO PENDOPO ARYA WIRARAJA (North of Alun-Alun)
+          box("Pendopo_Base", (0, 86, 1.4), (44, 32, 2.8), m_pave)
+          bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=25, radius2=6.5, depth=6.2, location=(0, 86, 7.6), rotation=(0, 0, math.pi / 4))
+          r1 = bpy.context.active_object; r1.scale = (1.22, 0.92, 1.0); r1.data.materials.append(m_roofs[0])
+
+          # SCULPTED VOLCANIC GUNUNG SEMERU (Far West, NO smooth plastic cone!)
+          def build_volcano(name, loc, radius, height, color):
+              bpy.ops.mesh.primitive_grid_add(x_subdivisions=64, y_subdivisions=64, size=radius * 2.2, location=(loc[0], loc[1], 0))
+              vol = bpy.context.active_object
+              vol.name = name
+              me = vol.data
+              for v in me.vertices:
+                  dx = v.co.x
+                  dy = v.co.y
+                  r = math.hypot(dx, dy)
+                  if r < radius:
+                      t = 1.0 - (r / radius)
+                      ang = math.atan2(dy, dx)
+                      ridges = 0.08 * math.sin(ang * 9.0 + r * 0.01) + 0.05 * math.cos(ang * 17.0 - r * 0.015)
+                      crater = 0.12 if t > 0.92 else 0.0
+                      v.co.z = max(0.0, (t ** 1.45) * height * (1.0 + ridges) - crater * height)
+                  else:
+                      v.co.z = 0.0
+              bpy.ops.object.shade_smooth()
+              vol.data.materials.append(make_mat(name + "_Mat", color, rough=0.96))
+
+          build_volcano("Gunung_Semeru", (-1650, 260), 760, 560, (0.28, 0.38, 0.48, 1))
+          build_volcano("Gunung_BromoRange", (-1280, -340), 520, 290, (0.24, 0.34, 0.32, 1))
+
+          # Render settings
+          sc = bpy.context.scene
+          sc.render.engine = "CYCLES"
+          sc.cycles.device = "CPU"
+          sc.cycles.samples = 36
+          sc.cycles.use_denoising = True
+          sc.cycles.use_adaptive_sampling = True
+          sc.render.resolution_x = 1280
+          sc.render.resolution_y = 854
+          sc.render.image_settings.file_format = "JPEG"
+          sc.render.image_settings.quality = 92
+          sc.view_settings.view_transform = "AgX"
+
+          cd = bpy.data.cameras.new("Cam")
+          cam = bpy.data.objects.new("Cam", cd)
+          bpy.context.collection.objects.link(cam)
+          sc.camera = cam
+          cam.data.lens = 28.0
+          cam.data.clip_end = 8000.0
+          cam.location = Vector((620, -680, 310))
+          cam.rotation_euler = (Vector((-60, 40, 12)) - cam.location).to_track_quat("-Z", "Y").to_euler()
+
+          def set_light(mode):
+              for o in list(bpy.data.objects):
+                  if o.type == "LIGHT":
+                      bpy.data.objects.remove(o, do_unlink=True)
+              w = bpy.data.worlds.get("World") or bpy.data.worlds.new("World")
+              sc.world = w
+              w.use_nodes = True
+              bg = w.node_tree.nodes.get("Background")
+              if mode == "day":
+                  bg.inputs["Color"].default_value = (0.56, 0.68, 0.86, 1)
+                  bg.inputs["Strength"].default_value = 0.95
+                  bpy.ops.object.light_add(type="SUN", location=(400, -300, 600), rotation=(math.radians(48), 0, math.radians(38)))
+                  s = bpy.context.active_object; s.data.energy = 3.2; s.data.color = (1.0, 0.96, 0.88)
+              else:
+                  bg.inputs["Color"].default_value = (0.82, 0.48, 0.28, 1)
+                  bg.inputs["Strength"].default_value = 0.88
+                  bpy.ops.object.light_add(type="SUN", location=(-600, 120, 260), rotation=(math.radians(74), 0, math.radians(-105)))
+                  s = bpy.context.active_object; s.data.energy = 4.4; s.data.color = (1.0, 0.72, 0.42)
+
+          # 1. Aerial Daylight Real OSM Kota Lumajang
+          set_light("day")
+          sc.render.filepath = os.path.abspath("out_osm/lumajang_osm_aerial_day.jpg")
+          bpy.ops.render.render(write_still=True)
+
+          # 2. Aerial Golden Hour Real OSM Kota Lumajang
+          set_light("golden")
+          sc.render.filepath = os.path.abspath("out_osm/lumajang_osm_aerial_golden.jpg")
+          bpy.ops.render.render(write_still=True)
+          print("Done real OSM aerial renders!")
+          EOF
+          python3 render_lumajang_osm.py
+          ls -lh out_osm/
+
+      - name: Commit renders to qa/ [skip ci]
+        run: |
+          mkdir -p qa
+          cp out_osm/*.jpg qa/
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add qa/lumajang_osm_*.jpg
+          git commit -m "Add real OpenStreetMap Kota Lumajang Blender 4.5 aerial renders [skip ci]" || true
+          git push
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumajang-osm-real-blender45
+          path: out_osm/*.jpg
